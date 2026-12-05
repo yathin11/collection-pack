@@ -100,8 +100,8 @@ create table if not exists payments (
 );
 
 -- =============================================================
--- Cross-Device Directory & Workspace Sync Tables (App Engine v2.4+)
--- Supports Laptop <-> Mobile login & workspace sync
+-- Cross-Device Directory & Workspace Sync Tables (App Engine v3.0+)
+-- Text IDs + Workspace-Scoped Sync across Laptop, Owner App & Officer App
 -- =============================================================
 create table if not exists cm_users (
   id text primary key,
@@ -119,6 +119,89 @@ create table if not exists cm_users (
   approved_by text,
   approved_at text,
   email_verified boolean default false,
+  updated_at timestamptz default now()
+);
+
+create table if not exists cm_workspaces (
+  id text primary key,
+  name text not null,
+  owner_id text not null,
+  owner_email text not null,
+  daily_on boolean default true,
+  weekly_on boolean default true,
+  currency text default 'INR',
+  default_pay_mode text default 'cash',
+  risk_threshold int default 3,
+  default_loan_mode text default 'daily',
+  default_int_type text default 'pct',
+  default_int_val numeric default 10,
+  default_installments int default 50,
+  round_installment boolean default false,
+  auto_lock_app boolean default true,
+  created_at text,
+  cloud_sync boolean default true,
+  last_cloud_backup text,
+  updated_at timestamptz default now()
+);
+
+create table if not exists cm_customers (
+  id text primary key,
+  workspace_id text not null,
+  org_id text,
+  name text not null,
+  phone text not null,
+  area text default '',
+  village text default '',
+  address text default '',
+  loc text default '',
+  id_note text default '',
+  guarantor text default '',
+  notes text default '',
+  created_at text,
+  updated_at timestamptz default now()
+);
+
+create table if not exists cm_loans (
+  id text primary key,
+  workspace_id text not null,
+  org_id text,
+  customer_id text not null,
+  parent_loan_id text,
+  loan_label text default 'Main Loan',
+  mode text not null default 'daily',
+  principal numeric not null,
+  int_type text not null default 'pct',
+  int_val numeric not null default 0,
+  total numeric not null,
+  n int not null,
+  inst numeric not null,
+  start_date text not null,
+  created_at text,
+  updated_at timestamptz default now()
+);
+
+create table if not exists cm_payments (
+  id text primary key,
+  workspace_id text not null,
+  org_id text,
+  loan_id text not null,
+  paid_on text not null,
+  amount numeric not null,
+  pay_mode text not null default 'cash',
+  pay_type text not null default 'installment',
+  by_user text,
+  collected_by_name text,
+  notes text default '',
+  created_at text,
+  updated_at timestamptz default now()
+);
+
+create table if not exists cm_plan_days (
+  id text primary key,
+  workspace_id text not null,
+  org_id text,
+  day text not null,
+  loan_id text not null,
   updated_at timestamptz default now()
 );
 
@@ -149,26 +232,26 @@ create table if not exists cm_shifts (
   updated_at timestamptz default now()
 );
 
-create table if not exists cm_workspaces (
-  id text primary key,
-  name text not null,
-  owner_id text not null,
-  owner_email text not null,
-  daily_on boolean default true,
-  weekly_on boolean default true,
-  currency text default 'INR',
-  created_at text,
-  cloud_sync boolean default true,
-  last_cloud_backup text,
-  updated_at timestamptz default now()
-);
+create index if not exists idx_cm_customers_ws on cm_customers (workspace_id);
+create index if not exists idx_cm_loans_ws on cm_loans (workspace_id);
+create index if not exists idx_cm_payments_ws on cm_payments (workspace_id, paid_on);
+create index if not exists idx_cm_plan_ws on cm_plan_days (workspace_id, day);
+create index if not exists idx_cm_shifts_ws on cm_shifts (workspace_id, shift_date);
 
 alter table cm_users enable row level security;
 alter table cm_workspaces enable row level security;
+alter table cm_customers enable row level security;
+alter table cm_loans enable row level security;
+alter table cm_payments enable row level security;
+alter table cm_plan_days enable row level security;
 alter table cm_shifts enable row level security;
 
 create policy "cm_users_public_sync" on cm_users for all using (true) with check (true);
 create policy "cm_workspaces_public_sync" on cm_workspaces for all using (true) with check (true);
+create policy "cm_customers_public_sync" on cm_customers for all using (true) with check (true);
+create policy "cm_loans_public_sync" on cm_loans for all using (true) with check (true);
+create policy "cm_payments_public_sync" on cm_payments for all using (true) with check (true);
+create policy "cm_plan_days_public_sync" on cm_plan_days for all using (true) with check (true);
 create policy "cm_shifts_public_sync" on cm_shifts for all using (true) with check (true);
 
 create table if not exists plan_days (

@@ -424,6 +424,11 @@ function openEndShiftModal(shift: FieldShift, onSaved: () => void) {
     await boot();
     bindPay(render, () => rows, () => on);
     await render();
+    window.addEventListener('cm:data-updated', () => {
+      if (!document.getElementById('cm-pay-modal') && !document.getElementById('cm-end-shift-modal')) {
+        void render();
+      }
+    });
   } catch (err: any) {
     console.error('Today render error:', err);
     toast('Error loading today collections: ' + (err.message || 'Error'), 'error');

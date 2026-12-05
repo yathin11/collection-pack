@@ -3,6 +3,7 @@ import {
   userManager,
   authSession,
   biometricAuth,
+  pwaManager,
   cloudSync,
   isCloudEnabled,
   initTheme,
@@ -13,6 +14,7 @@ import {
 } from './core';
 
 initTheme();
+pwaManager.init();
 
 const params = new URLSearchParams(location.search);
 const preOfficerId = (params.get('id') || '').trim();
@@ -111,13 +113,27 @@ function renderOfficerPortal() {
           </button>
         </form>
 
-        <div style="margin-top: 18px; padding-top: 14px; border-top: 1px dashed var(--card-border); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; font-size: 12px;">
-          <span style="color: var(--mu);">Business Owner?</span>
-          <a href="login.html" style="color: var(--primary); font-weight: 700;">Switch to Business Owner Login →</a>
+        <div style="margin-top: 18px; padding-top: 14px; border-top: 1px dashed var(--card-border); display:flex; flex-direction:column; gap:8px; font-size: 12px;">
+          <button class="btn btn-outline btn-block" id="btn-off-install" type="button" style="display:${pwaManager.canInstall() ? 'flex' : 'none'}; justify-content:center; border-color:var(--success); color:var(--success);">
+            📲 Install Field Officer Web App
+          </button>
+          <div style="text-align:center; color:var(--mu);">
+            Install as a Web App on your phone for Screen Lock quick launch.
+          </div>
         </div>
       </div>
     </div>
   `;
+
+  const offInstallBtn = document.getElementById('btn-off-install');
+  window.addEventListener('cm:install-ready', () => {
+    if (offInstallBtn) offInstallBtn.style.display = 'flex';
+  });
+  offInstallBtn?.addEventListener('click', async () => {
+    const out = await pwaManager.promptInstall();
+    if (out === 'accepted') toast('Installing Field Officer Web App...', 'success');
+    else toast('Use browser menu → Add to Home Screen to install.', 'info');
+  });
 
   document.getElementById('theme-toggle-btn')?.addEventListener('click', () => {
     const next = toggleTheme();
@@ -141,6 +157,7 @@ function renderOfficerPortal() {
       return;
     }
     db.setCurrentWorkspace(ws);
+    biometricAuth.markSessionUnlocked();
     toast(`Welcome ${user.name}! Loading Today's Shift...`, 'success');
     setTimeout(() => {
       location.href = user.role === 'collector' ? 'today.html' : 'dashboard.html';

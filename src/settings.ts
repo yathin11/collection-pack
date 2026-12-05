@@ -4,6 +4,7 @@ import {
   userManager,
   authSession,
   biometricAuth,
+  pwaManager,
   cloudSync,
   getUserPermissions,
   showAppLockOverlay,
@@ -20,6 +21,7 @@ import {
   esc,
   formatDate,
   clearAllBrowserData,
+  PaymentMode,
 } from './core';
 
 const stamp = () => new Date().toISOString().split('T')[0];
@@ -102,6 +104,53 @@ const csv = (r: any[]) => {
             <span>Weekly Collection (7-day installments)</span>
             <input type="checkbox" id="weekly-toggle" style="width: 22px; height: 22px; accent-color: var(--primary);" ${ws.weekly_on ? 'checked' : ''}>
           </label>
+        </div>
+
+        <div style="margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--card-border);">
+          <label style="font-size: 13px; font-weight: 700; color: var(--tx); margin-bottom: 8px; display: block;">⚙️ Collection & Loan Defaults</label>
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px;">
+            <div class="form-field">
+              <label for="def-pay-mode">Default Payment Mode</label>
+              <select id="def-pay-mode">
+                <option value="cash" ${(ws.default_pay_mode || 'cash') === 'cash' ? 'selected' : ''}>💵 Cash</option>
+                <option value="upi" ${ws.default_pay_mode === 'upi' ? 'selected' : ''}>📱 UPI</option>
+                <option value="bank" ${ws.default_pay_mode === 'bank' ? 'selected' : ''}>🏦 Bank</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="def-risk-thresh">High-Risk After Missed Inst.</label>
+              <input id="def-risk-thresh" type="number" min="1" max="30" value="${ws.risk_threshold || 3}">
+            </div>
+            <div class="form-field">
+              <label for="def-loan-mode">Default Loan Frequency</label>
+              <select id="def-loan-mode">
+                <option value="daily" ${(ws.default_loan_mode || 'daily') === 'daily' ? 'selected' : ''}>Daily</option>
+                <option value="weekly" ${ws.default_loan_mode === 'weekly' ? 'selected' : ''}>Weekly</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="def-int-type">Default Interest Type</label>
+              <select id="def-int-type">
+                <option value="pct" ${(ws.default_int_type || 'pct') === 'pct' ? 'selected' : ''}>Percentage (%)</option>
+                <option value="amt" ${ws.default_int_type === 'amt' ? 'selected' : ''}>Flat Rupees (₹)</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="def-int-val">Default Interest Value</label>
+              <input id="def-int-val" type="number" step="0.5" min="0" value="${ws.default_int_val ?? 10}">
+            </div>
+            <div class="form-field">
+              <label for="def-inst-n">Default Installments (N)</label>
+              <input id="def-inst-n" type="number" min="1" value="${ws.default_installments ?? 50}">
+            </div>
+          </div>
+          <label style="display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; cursor: pointer;">
+            <input type="checkbox" id="def-round-inst" style="width: 18px; height: 18px; accent-color: var(--primary);" ${ws.round_installment ? 'checked' : ''}>
+            <span>Round per-installment amount to nearest whole ₹ (prevents decimal pennies)</span>
+          </label>
+          <button class="btn btn-primary" id="btn-save-defaults" type="button" style="margin-top: 10px; font-size: 13px;">
+            💾 Save Collection & Loan Defaults
+          </button>
         </div>
       </div>
 
@@ -280,6 +329,28 @@ const csv = (r: any[]) => {
               ${hasPinEnrolled ? `<button class="btn btn-outline" id="btn-lock-now" type="button" style="font-size:12.5px;">🔒 Lock Screen Now</button>` : ''}
               ${hasPinEnrolled ? `<button class="btn btn-danger" id="btn-remove-pin" type="button" style="font-size:12.5px;">Remove PIN</button>` : ''}
             </div>
+          </div>
+
+          <label style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 12px; background:var(--card-subtle); border:1px solid var(--card-border); border-radius:var(--radius-sm); cursor:pointer; margin:0;">
+            <div>
+              <strong style="font-size:13.5px;">Require Screen Lock When Re-Opening Web App</strong>
+              <div style="font-size:12px; color:var(--mu);">Automatically asks for Face ID, Fingerprint, or PIN every time the installed app opens.</div>
+            </div>
+            <input type="checkbox" id="auto-lock-toggle" style="width:22px; height:22px; accent-color:var(--primary); flex-shrink:0;" ${ws.auto_lock_app !== false ? 'checked' : ''}>
+          </label>
+
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; padding:10px 12px; background:var(--card-subtle); border:1px solid var(--card-border); border-radius:var(--radius-sm);">
+            <div>
+              <strong style="font-size:13.5px;">Install as Phone Web App (PWA)</strong>
+              <div style="font-size:12px; color:var(--mu);">
+                ${pwaManager.isStandalone() ? 'Running in Standalone Installed Web App mode.' : 'Install to Home Screen for full-screen mobile launch & screen lock.'}
+              </div>
+            </div>
+            ${!pwaManager.isStandalone() ? `
+              <button class="btn btn-secondary" id="btn-settings-install" type="button" style="font-size:12.5px;">
+                📲 Install Web App
+              </button>
+            ` : `<span class="badge badge-cloud">✓ Installed</span>`}
           </div>
         </div>
       </div>
@@ -547,9 +618,26 @@ const csv = (r: any[]) => {
         toast('Please enter a 4 to 6 digit numeric PIN.', 'error');
         return;
       }
-      await biometricAuth.setPin(curUser.id, pin);
+      const ok = await biometricAuth.setPin(curUser.id, pin);
+      if (!ok) {
+        toast('Could not save PIN. Use 4 to 6 numeric digits.', 'error');
+        return;
+      }
       toast('Quick App PIN saved!', 'success');
       setTimeout(() => location.reload(), 400);
+    });
+
+    document.getElementById('auto-lock-toggle')?.addEventListener('change', e => {
+      ws.auto_lock_app = (e.target as HTMLInputElement).checked;
+      db.saveWorkspace(ws);
+      db.setCurrentWorkspace(ws);
+      toast(ws.auto_lock_app ? 'Auto Screen Lock enabled on app launch' : 'Auto Screen Lock paused', 'info');
+    });
+
+    document.getElementById('btn-settings-install')?.addEventListener('click', async () => {
+      const out = await pwaManager.promptInstall();
+      if (out === 'accepted') toast('Installing Web App to home screen...', 'success');
+      else toast('Tap browser menu (⋮ or Share) → Add to Home Screen to install.', 'info');
     });
 
     document.getElementById('btn-lock-now')?.addEventListener('click', () => {
@@ -575,19 +663,45 @@ const csv = (r: any[]) => {
       setTimeout(() => location.reload(), 400);
     });
 
-    // Toggle daily / weekly
+    // Toggle daily / weekly (require at least one active)
     document.getElementById('daily-toggle')?.addEventListener('change', e => {
-      ws.daily_on = (e.target as HTMLInputElement).checked;
+      const el = e.target as HTMLInputElement;
+      if (!el.checked && !ws.weekly_on) {
+        el.checked = true;
+        toast('At least one collection frequency (Daily or Weekly) must stay enabled.', 'error');
+        return;
+      }
+      ws.daily_on = el.checked;
       db.saveWorkspace(ws);
       db.setCurrentWorkspace(ws);
       toast('Daily collection mode updated', 'success');
     });
 
     document.getElementById('weekly-toggle')?.addEventListener('change', e => {
-      ws.weekly_on = (e.target as HTMLInputElement).checked;
+      const el = e.target as HTMLInputElement;
+      if (!el.checked && !ws.daily_on) {
+        el.checked = true;
+        toast('At least one collection frequency (Daily or Weekly) must stay enabled.', 'error');
+        return;
+      }
+      ws.weekly_on = el.checked;
       db.saveWorkspace(ws);
       db.setCurrentWorkspace(ws);
       toast('Weekly collection mode updated', 'success');
+    });
+
+    // Save Collection & Loan Defaults
+    document.getElementById('btn-save-defaults')?.addEventListener('click', () => {
+      ws.default_pay_mode = ((document.getElementById('def-pay-mode') as HTMLSelectElement)?.value as PaymentMode) || 'cash';
+      ws.risk_threshold = Math.max(1, Number((document.getElementById('def-risk-thresh') as HTMLInputElement)?.value || 3));
+      ws.default_loan_mode = ((document.getElementById('def-loan-mode') as HTMLSelectElement)?.value as 'daily' | 'weekly') || 'daily';
+      ws.default_int_type = ((document.getElementById('def-int-type') as HTMLSelectElement)?.value as 'pct' | 'amt') || 'pct';
+      ws.default_int_val = Math.max(0, Number((document.getElementById('def-int-val') as HTMLInputElement)?.value ?? 10));
+      ws.default_installments = Math.max(1, Number((document.getElementById('def-inst-n') as HTMLInputElement)?.value || 50));
+      ws.round_installment = !!(document.getElementById('def-round-inst') as HTMLInputElement)?.checked;
+      db.saveWorkspace(ws);
+      db.setCurrentWorkspace(ws);
+      toast('Collection & Loan defaults saved!', 'success');
     });
 
     // Download Multi-Sheet Excel (.xls)

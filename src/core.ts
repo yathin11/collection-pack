@@ -100,6 +100,14 @@ export interface Workspace {
   daily_on: boolean;
   weekly_on: boolean;
   currency: string;
+  default_pay_mode?: PaymentMode;
+  risk_threshold?: number;
+  default_loan_mode?: 'daily' | 'weekly';
+  default_int_type?: 'pct' | 'amt';
+  default_int_val?: number;
+  default_installments?: number;
+  round_installment?: boolean;
+  auto_lock_app?: boolean;
   created_at: string;
   cloud_sync: boolean;
   last_cloud_backup?: string | null;
@@ -405,6 +413,7 @@ export const LS_KEYS = {
   PAYMENTS: 'cm_payments',
   PLAN_DAYS: 'cm_plan_days',
   SHIFTS: 'cm_shifts',
+  SYNC_QUEUE: 'cm_sync_queue',
 };
 
 export function clearAllBrowserData(reload = true) {
@@ -421,6 +430,10 @@ export function clearAllBrowserData(reload = true) {
       'cm_payments',
       'cm_plan_days',
       'cm_shifts',
+      'cm_sync_queue',
+      'cm_biometric_creds',
+      'cm_quick_pins',
+      'cm_app_locked',
       'cm_theme',
       'cm_cloud_url',
       'cm_cloud_key',
@@ -533,6 +546,49 @@ export const authSession = {
 const BIO_STORAGE_KEY = 'cm_biometric_creds';
 const PIN_STORAGE_KEY = 'cm_quick_pins';
 const APP_LOCK_KEY = 'cm_app_locked';
+const APP_UNLOCKED_SESSION_KEY = 'cm_app_session_unlocked';
+const APP_HIDDEN_AT_KEY = 'cm_app_hidden_at';
+
+// -------------------------------------------------------------
+// Progressive Web App (PWA) Installer & Service Worker Bridge
+// -------------------------------------------------------------
+let _deferredInstallPrompt: any = null;
+let _swInitialized = false;
+
+export const pwaManager = {
+  init() {
+    if (_swInitialized) return;
+    _swInitialized = true;
+    window.addEventListener('beforeinstallprompt', (e: Event) => {
+      e.preventDefault();
+      _deferredInstallPrompt = e;
+      window.dispatchEvent(new CustomEvent('cm:install-ready'));
+    });
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+  },
+  isStandalone(): boolean {
+    return (
+      (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+      (typeof navigator !== 'undefined' && (navigator as any).standalone === true)
+    );
+  },
+  canInstall(): boolean {
+    return !!_deferredInstallPrompt;
+  },
+  async promptInstall(): Promise<'accepted' | 'dismissed' | 'unavailable'> {
+    if (!_deferredInstallPrompt) return 'unavailable';
+    try {
+      _deferredInstallPrompt.prompt();
+      const choice = await _deferredInstallPrompt.userChoice;
+      _deferredInstallPrompt = null;
+      return choice?.outcome === 'accepted' ? 'accepted' : 'dismissed';
+    } catch {
+      return 'dismissed';
+    }
+  },
+};
 
 function bufToB64Url(buf: ArrayBuffer): string {
   const bytes = new Uint8Array(buf);
@@ -673,15 +729,16 @@ export const biometricAuth = {
 
       authSession.startSession(user);
       localStorage.removeItem(APP_LOCK_KEY);
+      sessionStorage.setItem(APP_UNLOCKED_SESSION_KEY, '1');
       return { success: true, user };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Face ID / Fingerprint verification failed.' };
     }
   },
 
-  // 4-Digit Device PIN Lock fallback
+  // 4-6 Digit Device PIN Lock fallback
   async setPin(userId: string, pin: string): Promise<boolean> {
-    if (!/^\d{4}$/.test(pin)) return false;
+    if (!/^\d{4,6}$/.test(pin)) return false;
     const hash = await hashPassword(userId + ':' + pin);
     const map = JSON.parse(localStorage.getItem(PIN_STORAGE_KEY) || '{}');
     map[userId] = hash;
@@ -706,6 +763,7 @@ export const biometricAuth = {
 
   async verifyPin(userId: string, pin: string): Promise<boolean> {
     try {
+      if (!/^\d{4,6}$/.test(pin)) return false;
       const map = JSON.parse(localStorage.getItem(PIN_STORAGE_KEY) || '{}');
       if (!map[userId]) return false;
       const hash = await hashPassword(userId + ':' + pin);
@@ -715,86 +773,252 @@ export const biometricAuth = {
 
   lockApp() {
     localStorage.setItem(APP_LOCK_KEY, '1');
+    sessionStorage.removeItem(APP_UNLOCKED_SESSION_KEY);
   },
 
   isAppLocked(): boolean {
-    return localStorage.getItem(APP_LOCK_KEY) === '1';
+    return localStorage.getItem(APP_LOCK_KEY) === '1' || sessionStorage.getItem(APP_UNLOCKED_SESSION_KEY) !== '1';
+  },
+
+  markSessionUnlocked() {
+    localStorage.removeItem(APP_LOCK_KEY);
+    sessionStorage.setItem(APP_UNLOCKED_SESSION_KEY, '1');
   },
 
   unlockApp() {
     localStorage.removeItem(APP_LOCK_KEY);
+    sessionStorage.setItem(APP_UNLOCKED_SESSION_KEY, '1');
   },
 };
 
 // -------------------------------------------------------------
-// Multi-Device Cloud & Device-Sync Engine
+// Multi-Device Cloud & Offline-Queue Sync Engine
 // -------------------------------------------------------------
-const withTimeout = <T>(p: PromiseLike<T>, ms = 2500): Promise<T | null> =>
+const withTimeout = <T>(p: PromiseLike<T>, ms = 3500): Promise<T | null> =>
   Promise.race([Promise.resolve(p), new Promise<null>(res => setTimeout(() => res(null), ms))]);
 
+export interface SyncQueueItem {
+  key: string; // table + ':' + id
+  table: 'cm_users' | 'cm_workspaces' | 'cm_customers' | 'cm_loans' | 'cm_payments' | 'cm_plan_days' | 'cm_shifts';
+  op: 'upsert' | 'delete';
+  id: string;
+  row?: Record<string, any>;
+  ts: number;
+}
+
+let _flushRunning = false;
+
 export const cloudSync = {
-  async pushUser(user: UserAccount) {
+  getQueue(): SyncQueueItem[] {
+    try { return JSON.parse(localStorage.getItem(LS_KEYS.SYNC_QUEUE) || '[]'); } catch { return []; }
+  },
+
+  setQueue(q: SyncQueueItem[]) {
+    localStorage.setItem(LS_KEYS.SYNC_QUEUE, JSON.stringify(q));
+  },
+
+  pendingCount(): number {
+    return cloudSync.getQueue().length;
+  },
+
+  enqueue(item: Omit<SyncQueueItem, 'key' | 'ts'>) {
+    const q = cloudSync.getQueue();
+    const key = `${item.table}:${item.id}`;
+    const idx = q.findIndex(x => x.key === key);
+    const entry: SyncQueueItem = { ...item, key, ts: Date.now() };
+    if (idx >= 0) q[idx] = entry;
+    else q.push(entry);
+    cloudSync.setQueue(q);
+    void cloudSync.flushQueue();
+  },
+
+  async flushQueue(): Promise<number> {
+    if (_flushRunning) return 0;
     const client = getSupabase();
-    if (!client) return;
+    if (!client) return 0;
+    const q = cloudSync.getQueue();
+    if (!q.length) return 0;
+    _flushRunning = true;
+    let pushed = 0;
+    const remaining: SyncQueueItem[] = [];
     try {
-      await client.from('cm_users').upsert({
-        id: user.id,
-        email: user.email.toLowerCase(),
-        staff_code: user.staff_code || null,
-        name: user.name,
-        phone: user.phone || '',
-        business_name: user.business_name || '',
-        password_hash: user.password_hash || '',
-        role: user.role,
-        status: user.status,
-        workspace_id: user.workspace_id,
-        permissions: user.permissions || null,
-        created_at: user.created_at,
-        approved_by: user.approved_by || null,
-        approved_at: user.approved_at || null,
-        email_verified: !!user.email_verified,
-      });
-    } catch (e) {
-      console.warn('Cloud user push skipped:', e);
+      for (const item of q) {
+        try {
+          if (item.op === 'upsert' && item.row) {
+            const res = await withTimeout(client.from(item.table).upsert(item.row), 3500);
+            if (!res || res.error) remaining.push(item);
+            else pushed++;
+          } else if (item.op === 'delete') {
+            const res = await withTimeout(client.from(item.table).delete().eq('id', item.id), 3500);
+            if (!res || res.error) remaining.push(item);
+            else pushed++;
+          }
+        } catch {
+          remaining.push(item);
+        }
+      }
+      // Preserve any newly queued entries written while flushing
+      const latestMap = new Map(remaining.map(r => [r.key, r]));
+      const currentQ = cloudSync.getQueue();
+      for (const cur of currentQ) {
+        if (cur.ts > (q.find(x => x.key === cur.key)?.ts || 0)) {
+          latestMap.set(cur.key, cur);
+        }
+      }
+      cloudSync.setQueue(Array.from(latestMap.values()));
+    } finally {
+      _flushRunning = false;
     }
+    return pushed;
+  },
+
+  async pushUser(user: UserAccount) {
+    const row = {
+      id: user.id,
+      email: user.email.toLowerCase(),
+      staff_code: user.staff_code || null,
+      name: user.name,
+      phone: user.phone || '',
+      business_name: user.business_name || '',
+      password_hash: user.password_hash || '',
+      role: user.role,
+      status: user.status,
+      workspace_id: user.workspace_id,
+      permissions: user.permissions || null,
+      created_at: user.created_at,
+      approved_by: user.approved_by || null,
+      approved_at: user.approved_at || null,
+      email_verified: !!user.email_verified,
+    };
+    cloudSync.enqueue({ table: 'cm_users', op: 'upsert', id: user.id, row });
   },
 
   async deleteUser(userId: string) {
-    const client = getSupabase();
-    if (!client) return;
-    try { await client.from('cm_users').delete().eq('id', userId); } catch {}
+    cloudSync.enqueue({ table: 'cm_users', op: 'delete', id: userId });
   },
 
   async pushWorkspace(ws: Workspace) {
-    const client = getSupabase();
-    if (!client) return;
-    try {
-      await client.from('cm_workspaces').upsert({
-        id: ws.id,
-        name: ws.name,
-        owner_id: ws.owner_id,
-        owner_email: ws.owner_email,
-        daily_on: ws.daily_on,
-        weekly_on: ws.weekly_on,
-        currency: ws.currency || 'INR',
-        created_at: ws.created_at,
-        cloud_sync: true,
-      });
-    } catch (e) {
-      console.warn('Cloud workspace push skipped:', e);
-    }
+    const row = {
+      id: ws.id,
+      name: ws.name,
+      owner_id: ws.owner_id,
+      owner_email: ws.owner_email,
+      daily_on: ws.daily_on,
+      weekly_on: ws.weekly_on,
+      currency: ws.currency || 'INR',
+      default_pay_mode: ws.default_pay_mode || 'cash',
+      risk_threshold: ws.risk_threshold || 3,
+      default_loan_mode: ws.default_loan_mode || 'daily',
+      default_int_type: ws.default_int_type || 'pct',
+      default_int_val: ws.default_int_val ?? 10,
+      default_installments: ws.default_installments ?? 50,
+      round_installment: !!ws.round_installment,
+      auto_lock_app: ws.auto_lock_app !== false,
+      created_at: ws.created_at,
+      cloud_sync: true,
+      last_cloud_backup: ws.last_cloud_backup || null,
+    };
+    cloudSync.enqueue({ table: 'cm_workspaces', op: 'upsert', id: ws.id, row });
+  },
+
+  async pushCustomer(c: Customer) {
+    const wsId = c.workspace_id || c.org_id || '';
+    if (!wsId) return;
+    cloudSync.enqueue({
+      table: 'cm_customers',
+      op: 'upsert',
+      id: c.id,
+      row: {
+        id: c.id,
+        workspace_id: wsId,
+        org_id: wsId,
+        name: c.name,
+        phone: c.phone,
+        area: c.area || '',
+        village: c.village || '',
+        address: c.address || '',
+        loc: c.loc || '',
+        id_note: c.id_note || '',
+        guarantor: c.guarantor || '',
+        notes: c.notes || '',
+        created_at: c.created_at || new Date().toISOString(),
+      },
+    });
+  },
+
+  async pushLoan(l: Loan) {
+    const wsId = l.workspace_id || l.org_id || '';
+    if (!wsId) return;
+    cloudSync.enqueue({
+      table: 'cm_loans',
+      op: 'upsert',
+      id: l.id,
+      row: {
+        id: l.id,
+        workspace_id: wsId,
+        org_id: wsId,
+        customer_id: l.customer_id,
+        parent_loan_id: l.parent_loan_id || null,
+        loan_label: l.loan_label || 'Main Loan',
+        mode: l.mode,
+        principal: Number(l.principal),
+        int_type: l.int_type,
+        int_val: Number(l.int_val || 0),
+        total: Number(l.total),
+        n: Number(l.n),
+        inst: Number(l.inst),
+        start_date: l.start_date,
+        created_at: l.created_at || new Date().toISOString(),
+      },
+    });
+  },
+
+  async pushPayment(p: Payment) {
+    const wsId = p.workspace_id || p.org_id || '';
+    if (!wsId) return;
+    cloudSync.enqueue({
+      table: 'cm_payments',
+      op: 'upsert',
+      id: p.id,
+      row: {
+        id: p.id,
+        workspace_id: wsId,
+        org_id: wsId,
+        loan_id: p.loan_id,
+        paid_on: p.paid_on,
+        amount: Number(p.amount),
+        pay_mode: p.pay_mode || 'cash',
+        pay_type: p.pay_type || 'installment',
+        by_user: p.by_user || null,
+        collected_by_name: p.collected_by_name || '',
+        notes: p.notes || '',
+        created_at: p.created_at || new Date().toISOString(),
+      },
+    });
+  },
+
+  async pushPlanDay(p: PlanDay) {
+    const wsId = p.workspace_id || p.org_id || '';
+    if (!wsId) return;
+    cloudSync.enqueue({
+      table: 'cm_plan_days',
+      op: 'upsert',
+      id: p.id,
+      row: { id: p.id, workspace_id: wsId, org_id: wsId, day: p.day, loan_id: p.loan_id },
+    });
   },
 
   async pullDirectory(): Promise<boolean> {
     const client = getSupabase();
     if (!client) return false;
     try {
+      await cloudSync.flushQueue();
       const res = await withTimeout(
         Promise.all([
           client.from('cm_users').select('*'),
           client.from('cm_workspaces').select('*'),
         ]),
-        2500
+        3500
       );
       if (!res) return false;
       const [uRes, wRes] = res;
@@ -811,10 +1035,18 @@ export const cloudSync = {
       if (wRes.data && Array.isArray(wRes.data)) {
         const localWs = db.getWorkspaces();
         const wsMap = new Map<string, Workspace>(localWs.map(w => [w.id, w]));
-        wRes.data.forEach((rw: any) => wsMap.set(rw.id, rw as Workspace));
+        wRes.data.forEach((rw: any) => wsMap.set(rw.id, { ...wsMap.get(rw.id), ...rw } as Workspace));
         localStorage.setItem(LS_KEYS.WORKSPACES, JSON.stringify(Array.from(wsMap.values())));
+        const cur = localStorage.getItem(LS_KEYS.CURRENT_WORKSPACE);
+        if (cur) {
+          try {
+            const parsed: Workspace = JSON.parse(cur);
+            const updated = wsMap.get(parsed.id);
+            if (updated) localStorage.setItem(LS_KEYS.CURRENT_WORKSPACE, JSON.stringify(updated));
+          } catch {}
+        }
       }
-      return !uRes.error;
+      return !uRes.error && !wRes.error;
     } catch {
       return false;
     }
@@ -824,37 +1056,66 @@ export const cloudSync = {
     const client = getSupabase();
     if (!client || !wsId) return false;
     try {
+      await cloudSync.flushQueue();
       const res = await withTimeout(
         Promise.all([
-          client.from('customers').select('*').eq('org_id', wsId),
-          client.from('loans').select('*').eq('org_id', wsId),
-          client.from('payments').select('*').eq('org_id', wsId),
-          client.from('plan_days').select('*').eq('org_id', wsId),
+          client.from('cm_customers').select('*').eq('workspace_id', wsId),
+          client.from('cm_loans').select('*').eq('workspace_id', wsId),
+          client.from('cm_payments').select('*').eq('workspace_id', wsId),
+          client.from('cm_plan_days').select('*').eq('workspace_id', wsId),
           client.from('cm_shifts').select('*').eq('workspace_id', wsId),
+          client.from('cm_workspaces').select('*').eq('id', wsId),
         ]),
-        2500
+        3500
       );
       if (!res) return false;
-      const [cRes, lRes, pRes, plRes, shRes] = res;
-      if (cRes.data) {
-        const rest = JSON.parse(localStorage.getItem(LS_KEYS.CUSTOMERS) || '[]').filter((x: any) => (x.workspace_id || x.org_id) !== wsId);
-        localStorage.setItem(LS_KEYS.CUSTOMERS, JSON.stringify([...rest, ...cRes.data.map((c: any) => ({ ...c, workspace_id: wsId }))]));
+      const [cRes, lRes, pRes, plRes, shRes, wRes] = res;
+      if (cRes.error && lRes.error && pRes.error) return false;
+
+      const queue = cloudSync.getQueue();
+      const mergeTable = (lsKey: string, tableName: SyncQueueItem['table'], cloudRows: any[] | null | undefined, isWsScoped = true) => {
+        if (!Array.isArray(cloudRows)) return false;
+        const allLocal: any[] = (() => { try { return JSON.parse(localStorage.getItem(lsKey) || '[]'); } catch { return []; } })();
+        const otherWs = allLocal.filter(x => (isWsScoped ? (x.workspace_id || x.org_id) !== wsId : x.workspace_id !== wsId));
+        const curWsBefore = allLocal.filter(x => (isWsScoped ? (x.workspace_id || x.org_id) === wsId : x.workspace_id === wsId));
+        const deletedIds = new Set(queue.filter(q => q.table === tableName && q.op === 'delete').map(q => q.id));
+        const pendingUpserts = queue.filter(q => q.table === tableName && q.op === 'upsert' && q.row);
+
+        const mergedWsMap = new Map<string, any>();
+        cloudRows.forEach(r => {
+          if (!deletedIds.has(r.id)) mergedWsMap.set(r.id, { ...r, workspace_id: wsId, org_id: wsId });
+        });
+        pendingUpserts.forEach(q => {
+          if ((q.row?.workspace_id || q.row?.org_id) === wsId) mergedWsMap.set(q.id, q.row);
+        });
+        const mergedWs = Array.from(mergedWsMap.values());
+        const beforeStr = JSON.stringify(curWsBefore);
+        const afterStr = JSON.stringify(mergedWs);
+        if (beforeStr === afterStr) return false;
+        localStorage.setItem(lsKey, JSON.stringify([...otherWs, ...mergedWs]));
+        return true;
+      };
+
+      let anyChanged = false;
+      if (!cRes.error && mergeTable(LS_KEYS.CUSTOMERS, 'cm_customers', cRes.data)) anyChanged = true;
+      if (!lRes.error && mergeTable(LS_KEYS.LOANS, 'cm_loans', lRes.data)) anyChanged = true;
+      if (!pRes.error && mergeTable(LS_KEYS.PAYMENTS, 'cm_payments', pRes.data)) anyChanged = true;
+      if (!plRes.error && mergeTable(LS_KEYS.PLAN_DAYS, 'cm_plan_days', plRes.data)) anyChanged = true;
+      if (!shRes.error && mergeTable(LS_KEYS.SHIFTS, 'cm_shifts', shRes.data, false)) anyChanged = true;
+
+      if (!wRes.error && wRes.data && wRes.data.length) {
+        const remoteWs = wRes.data[0] as Workspace;
+        const allWs = db.getWorkspaces();
+        const idx = allWs.findIndex(w => w.id === wsId);
+        if (idx >= 0) {
+          allWs[idx] = { ...allWs[idx], ...remoteWs, cloud_sync: true };
+          localStorage.setItem(LS_KEYS.WORKSPACES, JSON.stringify(allWs));
+          localStorage.setItem(LS_KEYS.CURRENT_WORKSPACE, JSON.stringify(allWs[idx]));
+        }
       }
-      if (lRes.data) {
-        const rest = JSON.parse(localStorage.getItem(LS_KEYS.LOANS) || '[]').filter((x: any) => (x.workspace_id || x.org_id) !== wsId);
-        localStorage.setItem(LS_KEYS.LOANS, JSON.stringify([...rest, ...lRes.data.map((l: any) => ({ ...l, workspace_id: wsId }))]));
-      }
-      if (pRes.data) {
-        const rest = JSON.parse(localStorage.getItem(LS_KEYS.PAYMENTS) || '[]').filter((x: any) => (x.workspace_id || x.org_id) !== wsId);
-        localStorage.setItem(LS_KEYS.PAYMENTS, JSON.stringify([...rest, ...pRes.data.map((p: any) => ({ ...p, workspace_id: wsId }))]));
-      }
-      if (plRes.data) {
-        const rest = JSON.parse(localStorage.getItem(LS_KEYS.PLAN_DAYS) || '[]').filter((x: any) => (x.workspace_id || x.org_id) !== wsId);
-        localStorage.setItem(LS_KEYS.PLAN_DAYS, JSON.stringify([...rest, ...plRes.data.map((p: any) => ({ ...p, workspace_id: wsId }))]));
-      }
-      if (shRes.data) {
-        const rest = JSON.parse(localStorage.getItem(LS_KEYS.SHIFTS) || '[]').filter((x: any) => x.workspace_id !== wsId);
-        localStorage.setItem(LS_KEYS.SHIFTS, JSON.stringify([...rest, ...shRes.data]));
+
+      if (anyChanged) {
+        window.dispatchEvent(new CustomEvent('cm:data-updated'));
       }
       return true;
     } catch {
@@ -862,14 +1123,16 @@ export const cloudSync = {
     }
   },
 
+  async syncNow(wsId?: string): Promise<boolean> {
+    const id = wsId || db.getCurrentWorkspace()?.id;
+    await cloudSync.flushQueue();
+    const okDir = await cloudSync.pullDirectory();
+    const okWs = id ? await cloudSync.pullWorkspaceData(id) : okDir;
+    return okDir || okWs;
+  },
+
   async pushShift(shift: FieldShift) {
-    const client = getSupabase();
-    if (!client) return;
-    try {
-      await client.from('cm_shifts').upsert(shift);
-    } catch (e) {
-      console.warn('Cloud shift push skipped:', e);
-    }
+    cloudSync.enqueue({ table: 'cm_shifts', op: 'upsert', id: shift.id, row: shift });
   },
 
   // Zero-Config Portable Sync Link (Laptop -> Phone instant transfer even without Supabase)
@@ -1286,8 +1549,16 @@ export const db = {
       daily_on,
       weekly_on,
       currency: 'INR',
+      default_pay_mode: 'cash',
+      risk_threshold: 3,
+      default_loan_mode: 'daily',
+      default_int_type: 'pct',
+      default_int_val: 10,
+      default_installments: 50,
+      round_installment: false,
+      auto_lock_app: true,
       created_at: new Date().toISOString(),
-      cloud_sync: false,
+      cloud_sync: !!getSupabase(),
     };
     db.saveWorkspace(ws);
 
@@ -1331,6 +1602,7 @@ export const db = {
       if (idx >= 0) {
         list[idx] = { ...list[idx], ...c, workspace_id: wsId, org_id: wsId };
         localStorage.setItem(LS_KEYS.CUSTOMERS, JSON.stringify(list));
+        cloudSync.pushCustomer(list[idx]);
         return list[idx];
       }
     }
@@ -1351,6 +1623,7 @@ export const db = {
     };
     list.push(item);
     localStorage.setItem(LS_KEYS.CUSTOMERS, JSON.stringify(list));
+    cloudSync.pushCustomer(item);
     return item;
   },
 
@@ -1359,6 +1632,7 @@ export const db = {
     if (!raw) return;
     const list: Customer[] = JSON.parse(raw).filter((x: Customer) => x.id !== id);
     localStorage.setItem(LS_KEYS.CUSTOMERS, JSON.stringify(list));
+    cloudSync.enqueue({ table: 'cm_customers', op: 'delete', id });
     // Cascade delete loans
     const loans = db.getLoans().filter(l => l.customer_id === id);
     loans.forEach(l => db.deleteLoan(l.id));
@@ -1385,6 +1659,7 @@ export const db = {
       if (idx >= 0) {
         list[idx] = { ...list[idx], ...l, workspace_id: wsId, org_id: wsId };
         localStorage.setItem(LS_KEYS.LOANS, JSON.stringify(list));
+        cloudSync.pushLoan(list[idx]);
         return list[idx];
       }
     }
@@ -1407,6 +1682,7 @@ export const db = {
     };
     list.push(item);
     localStorage.setItem(LS_KEYS.LOANS, JSON.stringify(list));
+    cloudSync.pushLoan(item);
     return item;
   },
 
@@ -1418,16 +1694,19 @@ export const db = {
         .map((x: Loan) => (x.parent_loan_id === id ? { ...x, parent_loan_id: null } : x));
       localStorage.setItem(LS_KEYS.LOANS, JSON.stringify(list));
     }
+    cloudSync.enqueue({ table: 'cm_loans', op: 'delete', id });
     // Strictly preserve all other tenants' records!
     const rawPay = localStorage.getItem(LS_KEYS.PAYMENTS);
     if (rawPay) {
-      const payments = JSON.parse(rawPay).filter((p: Payment) => p.loan_id !== id);
-      localStorage.setItem(LS_KEYS.PAYMENTS, JSON.stringify(payments));
+      const allPays: Payment[] = JSON.parse(rawPay);
+      allPays.filter(p => p.loan_id === id).forEach(p => cloudSync.enqueue({ table: 'cm_payments', op: 'delete', id: p.id }));
+      localStorage.setItem(LS_KEYS.PAYMENTS, JSON.stringify(allPays.filter((p: Payment) => p.loan_id !== id)));
     }
     const rawPlans = localStorage.getItem(LS_KEYS.PLAN_DAYS);
     if (rawPlans) {
-      const plans = JSON.parse(rawPlans).filter((p: PlanDay) => p.loan_id !== id);
-      localStorage.setItem(LS_KEYS.PLAN_DAYS, JSON.stringify(plans));
+      const allPlans: PlanDay[] = JSON.parse(rawPlans);
+      allPlans.filter(p => p.loan_id === id).forEach(p => cloudSync.enqueue({ table: 'cm_plan_days', op: 'delete', id: p.id }));
+      localStorage.setItem(LS_KEYS.PLAN_DAYS, JSON.stringify(allPlans.filter((p: PlanDay) => p.loan_id !== id)));
     }
   },
 
@@ -1470,21 +1749,23 @@ export const db = {
     };
     list.push(item);
     localStorage.setItem(LS_KEYS.PAYMENTS, JSON.stringify(list));
+    cloudSync.pushPayment(item);
     return item;
   },
 
-  undoLastPayment(loan_id: string, on: string = today()): boolean {
+  undoLastPayment(loan_id: string, on: string = today()): Payment | null {
     const raw = localStorage.getItem(LS_KEYS.PAYMENTS);
-    if (!raw) return false;
+    if (!raw) return null;
     const list: Payment[] = JSON.parse(raw);
     for (let i = list.length - 1; i >= 0; i--) {
       if (list[i].loan_id === loan_id && list[i].paid_on === on) {
-        list.splice(i, 1);
+        const [removed] = list.splice(i, 1);
         localStorage.setItem(LS_KEYS.PAYMENTS, JSON.stringify(list));
-        return true;
+        cloudSync.enqueue({ table: 'cm_payments', op: 'delete', id: removed.id });
+        return removed;
       }
     }
-    return false;
+    return null;
   },
 
   getPlanDays(workspaceId?: string): PlanDay[] {
@@ -1504,12 +1785,15 @@ export const db = {
     if (!wsId) return false;
     const idx = list.findIndex(p => p.day === day && p.loan_id === loan_id && (p.workspace_id || p.org_id) === wsId);
     if (idx >= 0) {
-      list.splice(idx, 1);
+      const [removed] = list.splice(idx, 1);
       localStorage.setItem(LS_KEYS.PLAN_DAYS, JSON.stringify(list));
+      cloudSync.enqueue({ table: 'cm_plan_days', op: 'delete', id: removed.id });
       return false;
     } else {
-      list.push({ id: uid(), workspace_id: wsId, org_id: wsId, day, loan_id });
+      const item: PlanDay = { id: uid(), workspace_id: wsId, org_id: wsId, day, loan_id };
+      list.push(item);
       localStorage.setItem(LS_KEYS.PLAN_DAYS, JSON.stringify(list));
+      cloudSync.pushPlanDay(item);
       return true;
     }
   },
@@ -1671,6 +1955,18 @@ export const shiftManager = {
       }
     }
     active.travelled_km = calcRouteKm(active.waypoints);
+    shiftManager.saveShift(active);
+  },
+
+  reversePaymentFromActiveShift(amount: number, payMode: PaymentMode = 'cash', onDate: string = today(), officerId?: string) {
+    const uidTarget = officerId || userManager.getCurrentUser()?.id;
+    const active = shiftManager.getActiveShift(uidTarget, onDate);
+    if (!active) return;
+    active.total_collected = Math.max(0, Number(active.total_collected || 0) - Number(amount || 0));
+    active.receipt_count = Math.max(0, Number(active.receipt_count || 0) - 1);
+    if (payMode === 'upi') active.upi_collected = Math.max(0, Number(active.upi_collected || 0) - Number(amount || 0));
+    else if (payMode === 'bank') active.bank_collected = Math.max(0, Number(active.bank_collected || 0) - Number(amount || 0));
+    else active.cash_collected = Math.max(0, Number(active.cash_collected || 0) - Number(amount || 0));
     shiftManager.saveShift(active);
   },
 
@@ -1891,38 +2187,57 @@ export async function backupWorkspaceToCloud(): Promise<{ success: boolean; mess
     const loans = db.getLoans(ws.id);
     const payments = db.getPayments(ws.id);
     const plans = db.getPlanDays(ws.id);
+    const shifts = shiftManager.getShifts(ws.id);
 
-    // Save org
-    await client.from('orgs').upsert({
+    await client.from('cm_workspaces').upsert({
       id: ws.id,
       name: ws.name,
+      owner_id: ws.owner_id,
+      owner_email: ws.owner_email,
       daily_on: ws.daily_on,
       weekly_on: ws.weekly_on,
+      currency: ws.currency || 'INR',
+      default_pay_mode: ws.default_pay_mode || 'cash',
+      risk_threshold: ws.risk_threshold || 3,
+      default_loan_mode: ws.default_loan_mode || 'daily',
+      default_int_type: ws.default_int_type || 'pct',
+      default_int_val: ws.default_int_val ?? 10,
+      default_installments: ws.default_installments ?? 50,
+      round_installment: !!ws.round_installment,
+      auto_lock_app: ws.auto_lock_app !== false,
+      created_at: ws.created_at,
+      cloud_sync: true,
+      last_cloud_backup: new Date().toISOString(),
     });
 
     if (customers.length) {
-      const { error } = await client.from('customers').upsert(customers.map(c => ({ ...c, org_id: ws.id })));
+      const { error } = await client.from('cm_customers').upsert(customers.map(c => ({ ...c, workspace_id: ws.id, org_id: ws.id })));
       if (error) throw error;
     }
     if (loans.length) {
-      const { error } = await client.from('loans').upsert(loans.map(l => ({ ...l, org_id: ws.id })));
+      const { error } = await client.from('cm_loans').upsert(loans.map(l => ({ ...l, workspace_id: ws.id, org_id: ws.id })));
       if (error) throw error;
     }
     if (payments.length) {
-      const { error } = await client.from('payments').upsert(payments.map(p => ({ ...p, org_id: ws.id })));
+      const { error } = await client.from('cm_payments').upsert(payments.map(p => ({ ...p, workspace_id: ws.id, org_id: ws.id })));
       if (error) throw error;
     }
     if (plans.length) {
-      const { error } = await client.from('plan_days').upsert(plans.map(p => ({ ...p, org_id: ws.id })));
+      const { error } = await client.from('cm_plan_days').upsert(plans.map(p => ({ ...p, workspace_id: ws.id, org_id: ws.id })));
       if (error) throw error;
     }
+    if (shifts.length) {
+      const { error } = await client.from('cm_shifts').upsert(shifts);
+      if (error) throw error;
+    }
+    await cloudSync.flushQueue();
 
     ws.cloud_sync = true;
     ws.last_cloud_backup = new Date().toISOString();
     db.saveWorkspace(ws);
     db.setCurrentWorkspace(ws);
 
-    return { success: true, message: `Cloud backup successful! Backed up ${customers.length} customers, ${loans.length} loans, ${payments.length} receipts.` };
+    return { success: true, message: `Cloud sync complete! Backed up ${customers.length} customers, ${loans.length} loans, ${payments.length} receipts.` };
   } catch (err: any) {
     return { success: false, message: err.message || 'Cloud backup failed' };
   }
@@ -1935,35 +2250,9 @@ export async function restoreWorkspaceFromCloud(): Promise<{ success: boolean; m
   if (!client) return { success: false, message: 'Supabase credentials required' };
 
   try {
-    const [cRes, lRes, pRes, plRes] = await Promise.all([
-      client.from('customers').select('*').eq('org_id', ws.id),
-      client.from('loans').select('*').eq('org_id', ws.id),
-      client.from('payments').select('*').eq('org_id', ws.id),
-      client.from('plan_days').select('*').eq('org_id', ws.id),
-    ]);
-
-    if (cRes.data) {
-      const existing = db.getCustomers();
-      const filtered = existing.filter(c => (c.workspace_id || c.org_id) !== ws.id);
-      localStorage.setItem(LS_KEYS.CUSTOMERS, JSON.stringify([...filtered, ...cRes.data]));
-    }
-    if (lRes.data) {
-      const existing = db.getLoans();
-      const filtered = existing.filter(l => (l.workspace_id || l.org_id) !== ws.id);
-      localStorage.setItem(LS_KEYS.LOANS, JSON.stringify([...filtered, ...lRes.data]));
-    }
-    if (pRes.data) {
-      const existing = db.getPayments();
-      const filtered = existing.filter(p => (p.workspace_id || p.org_id) !== ws.id);
-      localStorage.setItem(LS_KEYS.PAYMENTS, JSON.stringify([...filtered, ...pRes.data]));
-    }
-    if (plRes.data) {
-      const existing = db.getPlanDays();
-      const filtered = existing.filter(p => (p.workspace_id || p.org_id) !== ws.id);
-      localStorage.setItem(LS_KEYS.PLAN_DAYS, JSON.stringify([...filtered, ...plRes.data]));
-    }
-
-    return { success: true, message: 'Restored successfully from Supabase Cloud!' };
+    const ok = await cloudSync.pullWorkspaceData(ws.id);
+    if (!ok) return { success: false, message: 'Could not reach Supabase tables. Verify schema.sql ran in Supabase SQL Editor.' };
+    return { success: true, message: 'Live records synced successfully from Supabase Cloud!' };
   } catch (err: any) {
     return { success: false, message: err.message || 'Cloud restore failed' };
   }
@@ -1992,6 +2281,7 @@ const NAV_ITEMS: [string, string][] = [
 
 export async function boot(): Promise<Workspace> {
   initTheme();
+  pwaManager.init();
 
   window.addEventListener('error', (e) => {
     console.error('Captured window error:', e);
@@ -2017,10 +2307,12 @@ export async function boot(): Promise<Workspace> {
     return { id: '', name: 'Setup', owner_id: '', owner_email: '', daily_on: true, weekly_on: true, currency: 'INR', created_at: '', cloud_sync: false };
   }
 
-  // 2. Refresh cloud directory if connected & fetch client record
-  await cloudSync.pullDirectory();
-  const users = userManager.getUsers();
-  const user = users.find(u => u.id === session.userId || u.email.toLowerCase() === session.email.toLowerCase());
+  // 2. Fetch client record locally first; only pull cloud synchronously if missing
+  let user = userManager.getUsers().find(u => u.id === session.userId || u.email.toLowerCase() === session.email.toLowerCase());
+  if (!user) {
+    await cloudSync.pullDirectory();
+    user = userManager.getUsers().find(u => u.id === session.userId || u.email.toLowerCase() === session.email.toLowerCase());
+  }
   if (!user || user.role === 'admin') {
     authSession.endSession();
     location.href = 'index.html';
@@ -2055,15 +2347,15 @@ export async function boot(): Promise<Workspace> {
   if (!ws) {
     if (user.role === 'collector') {
       authSession.endSession();
-      location.href = 'index.html';
+      location.href = 'officer.html';
       return { id: '', name: 'Setup', owner_id: '', owner_email: '', daily_on: true, weekly_on: true, currency: 'INR', created_at: '', cloud_sync: false };
     }
     location.href = 'index.html?setup=1';
     return { id: '', name: 'Setup', owner_id: '', owner_email: '', daily_on: true, weekly_on: true, currency: 'INR', created_at: '', cloud_sync: false };
   }
 
-  // Sync latest workspace records in background without blocking mobile render
-  void cloudSync.pullWorkspaceData(ws.id);
+  // Sync latest directory & workspace records in background without blocking mobile render
+  void cloudSync.syncNow(ws.id);
 
   // 7. Role-Based Route Authorization Guard & Dedicated Officer Field UI
   const perms = getUserPermissions(user);
@@ -2081,10 +2373,38 @@ export async function boot(): Promise<Workspace> {
     }
   }
 
-  // 8. Check Device App Lock (Face ID / Biometric / PIN Lock Screen)
+  // 8. Auto Screen Lock on Web App Launch & Background Resume
   const hasQuickUnlock = biometricAuth.hasEnrolledForEmail(user.email) || biometricAuth.hasPin(user.id);
-  if (biometricAuth.isAppLocked() && hasQuickUnlock) {
+  const autoLockEnabled = ws.auto_lock_app !== false;
+  if (hasQuickUnlock && autoLockEnabled && biometricAuth.isAppLocked()) {
     showAppLockOverlay(user);
+  } else {
+    biometricAuth.markSessionUnlocked();
+  }
+
+  if (!(window as any).__cmBootBound) {
+    (window as any).__cmBootBound = true;
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        localStorage.setItem(APP_HIDDEN_AT_KEY, String(Date.now()));
+      } else {
+        const hiddenAt = Number(localStorage.getItem(APP_HIDDEN_AT_KEY) || 0);
+        const curU = userManager.getCurrentUser();
+        const curW = db.getCurrentWorkspace();
+        if (hiddenAt && Date.now() - hiddenAt > 30000 && curU && curW?.auto_lock_app !== false) {
+          const canUnlock = biometricAuth.hasEnrolledForEmail(curU.email) || biometricAuth.hasPin(curU.id);
+          if (canUnlock) {
+            biometricAuth.lockApp();
+            showAppLockOverlay(curU);
+          }
+        }
+        if (curW?.id) void cloudSync.syncNow(curW.id);
+      }
+    });
+    window.addEventListener('online', () => {
+      const curW = db.getCurrentWorkspace();
+      if (curW?.id) void cloudSync.syncNow(curW.id);
+    });
   }
 
   const allowedNav = NAV_ITEMS.filter(([h]) => {
@@ -2097,7 +2417,7 @@ export async function boot(): Promise<Workspace> {
 
   // Render Top Header (Strictly Client Business UI — Zero Platform Admin Exposure)
   const hh = here === 'plan' ? 'today' : here;
-  const isCloud = ws.cloud_sync || !!getSupabase();
+  const isCloud = !!getSupabase();
   const roleLabel = user.role === 'owner'
     ? '👔 Business Admin'
     : `🧑‍💼 Officer${user.staff_code ? ' · ' + user.staff_code : ''}`;
@@ -2134,6 +2454,9 @@ export async function boot(): Promise<Workspace> {
       </nav>
 
       <div class="header-actions">
+        ${isCloud ? `
+          <button class="theme-btn" id="btn-sync-now" title="Sync Live Data Now" type="button">↻</button>
+        ` : ''}
         ${hasQuickUnlock ? `
           <button class="theme-btn" id="btn-app-lock" title="Lock App (Face ID / PIN)" type="button">🔒</button>
         ` : ''}
@@ -2171,6 +2494,14 @@ export async function boot(): Promise<Workspace> {
   document.getElementById('btn-app-lock')?.addEventListener('click', () => {
     biometricAuth.lockApp();
     showAppLockOverlay(user);
+  });
+
+  document.getElementById('btn-sync-now')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btn-sync-now');
+    if (btn) btn.textContent = '⏳';
+    const ok = await cloudSync.syncNow(ws.id);
+    if (btn) btn.textContent = '↻';
+    toast(ok ? 'Live data synced across devices!' : 'Cloud sync skipped (check connection/Supabase setup).', ok ? 'success' : 'info');
   });
 
   document.getElementById('btn-top-logout')?.addEventListener('click', async () => {
@@ -2375,10 +2706,7 @@ export async function pay(
   pay_type: PaymentType = 'installment',
   notes = ''
 ): Promise<void> {
-  const ws = db.getCurrentWorkspace();
-  const client = getSupabase();
-
-  const saved = db.addPayment(loan_id, amount, on, notes, pay_mode, pay_type);
+  db.addPayment(loan_id, amount, on, notes, pay_mode, pay_type);
 
   // Attribute collection to active shift & update GPS distance waypoint if available
   let stopCoords: { lat: number; lng: number } | null = null;
@@ -2393,43 +2721,15 @@ export async function pay(
     const active = shiftManager.getActiveShift(undefined, on);
     if (livePos && active) shiftManager.addWaypoint(active.id, livePos.lat, livePos.lng, cust?.name || 'Live Stop');
   }).catch(() => {});
-
-  if (ws?.cloud_sync && client) {
-    try {
-      await client.from('payments').insert({
-        id: saved.id,
-        loan_id,
-        amount,
-        paid_on: on,
-        pay_mode,
-        pay_type,
-        notes,
-        by_user: saved.by_user || null,
-        collected_by_name: saved.collected_by_name || '',
-        org_id: ws.id,
-      });
-    } catch (e) {
-      console.warn('Cloud payment sync failed:', e);
-    }
-  }
+  void cloudSync.flushQueue();
 }
 
 export async function undo(loan_id: string, on: string = today()): Promise<void> {
-  const ws = db.getCurrentWorkspace();
-  const client = getSupabase();
-
-  db.undoLastPayment(loan_id, on);
-
-  if (ws?.cloud_sync && client) {
-    try {
-      const { data } = await client.from('payments').select('id').eq('loan_id', loan_id).eq('paid_on', on).order('created_at', { ascending: false }).limit(1);
-      if (data && data.length) {
-        await client.from('payments').delete().eq('id', data[0].id);
-      }
-    } catch (e) {
-      console.warn('Cloud payment undo failed:', e);
-    }
+  const removed = db.undoLastPayment(loan_id, on);
+  if (removed) {
+    shiftManager.reversePaymentFromActiveShift(removed.amount, removed.pay_mode || 'cash', on, removed.by_user);
   }
+  void cloudSync.flushQueue();
 }
 
 // -------------------------------------------------------------
@@ -2542,7 +2842,7 @@ export function openCollectModal(r: Row, isExtra: boolean, onDate: string, onSuc
   const halfAmt = Math.max(1, Math.round(outRound / 2));
   const loanName = r.l.loan_label || (r.l.parent_loan_id ? 'Child Loan' : 'Main Loan');
 
-  let selectedMode: PaymentMode = 'cash';
+  let selectedMode: PaymentMode = db.getCurrentWorkspace()?.default_pay_mode || 'cash';
 
   const modal = document.createElement('div');
   modal.id = 'cm-pay-modal';
@@ -2590,9 +2890,9 @@ export function openCollectModal(r: Row, isExtra: boolean, onDate: string, onSuc
       <div class="form-field" style="margin-top: 12px;">
         <label>Payment Mode *</label>
         <div class="pay-mode-group" style="width: 100%;" id="pm-mode-group">
-          <button type="button" class="pay-mode-pill selected" data-modal-pm="cash" style="flex: 1; min-height: 38px;">💵 Cash</button>
-          <button type="button" class="pay-mode-pill" data-modal-pm="upi" style="flex: 1; min-height: 38px;">📱 UPI</button>
-          <button type="button" class="pay-mode-pill" data-modal-pm="bank" style="flex: 1; min-height: 38px;">🏦 Bank</button>
+          <button type="button" class="pay-mode-pill ${selectedMode === 'cash' ? 'selected' : ''}" data-modal-pm="cash" style="flex: 1; min-height: 38px;">💵 Cash</button>
+          <button type="button" class="pay-mode-pill ${selectedMode === 'upi' ? 'selected' : ''}" data-modal-pm="upi" style="flex: 1; min-height: 38px;">📱 UPI</button>
+          <button type="button" class="pay-mode-pill ${selectedMode === 'bank' ? 'selected' : ''}" data-modal-pm="bank" style="flex: 1; min-height: 38px;">🏦 Bank</button>
         </div>
       </div>
 

@@ -188,6 +188,9 @@ async function render() {
     await boot();
     bindPay(render, () => rows, today);
     await render();
+    window.addEventListener('cm:data-updated', () => {
+      if (!document.getElementById('cm-pay-modal')) void render();
+    });
   } catch (err: any) {
     console.error('Route render failure:', err);
     toast('Error loading route: ' + (err.message || 'Error'), 'error');

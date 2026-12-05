@@ -338,6 +338,7 @@ import {
     };
 
     draw();
+    window.addEventListener('cm:data-updated', () => location.reload());
   } catch (err: any) {
     console.error('Ledger render failure:', err);
     toast('Error loading ledger: ' + (err.message || 'Error'), 'error');

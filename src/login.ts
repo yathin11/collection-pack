@@ -3,6 +3,7 @@ import {
   userManager,
   authSession,
   biometricAuth,
+  pwaManager,
   cloudSync,
   isCloudEnabled,
   initTheme,
@@ -14,6 +15,7 @@ import {
 } from './core';
 
 initTheme();
+pwaManager.init();
 
 const params = new URLSearchParams(location.search);
 const isSetupParam = params.has('setup');
@@ -354,16 +356,23 @@ export const renderAuthPage = () => {
             const bioRecords = biometricAuth.getEnrolledRecords();
             const firstEmail = bioRecords[0]?.email || '';
             return `
-              <button class="biometric-btn" id="btn-bio-signin" type="button" data-email="${esc(firstEmail)}">
-                <span>🪪</span>
-                <span>${bioRecords.length ? `Sign In with Face ID / Fingerprint (${esc(firstEmail)})` : 'Sign In with Face ID / Fingerprint'}</span>
-              </button>
+              <div style="display:flex; gap:6px; align-items:center; margin-bottom:10px;">
+                <button class="biometric-btn" id="btn-bio-signin" type="button" data-email="${esc(firstEmail)}" style="margin-bottom:0; flex:1;">
+                  <span>🪪</span>
+                  <span>${bioRecords.length ? `Face ID / Fingerprint (${esc(firstEmail)})` : 'Sign In with Face ID / Fingerprint'}</span>
+                </button>
+                ${bioRecords.length ? `
+                  <button class="btn btn-outline" id="btn-bio-forget" type="button" title="Forget saved Face ID account on this device" style="padding:10px 11px; font-size:12px;">
+                    ✕
+                  </button>
+                ` : ''}
+              </div>
             `;
           })()}
 
           <div class="form-field">
             <label for="si-email">Business Owner Email</label>
-            <input id="si-email" type="email" placeholder="owner@enterprise.com" value="${esc(biometricAuth.getEnrolledRecords()[0]?.email || '')}" required autofocus autocomplete="username">
+            <input id="si-email" type="email" placeholder="owner@enterprise.com" value="" required autofocus autocomplete="username">
           </div>
 
           <div class="form-field">
@@ -418,11 +427,11 @@ export const renderAuthPage = () => {
           </button>
         </form>
 
-        <!-- Officer Portal Switcher & Cache Purge Card -->
+        <!-- PWA Install & Cache Purge Card -->
         <div style="margin-top: 20px; padding-top: 14px; border-top: 1px dashed var(--card-border); display: flex; flex-direction: column; gap: 10px; text-align: center;">
-          <a href="officer.html" class="btn btn-secondary btn-block" style="font-size: 13px; border-color: var(--success); color: var(--success);">
-            🧑‍💼 Collection Officer? Open Officer Sign-In Portal →
-          </a>
+          <button class="btn btn-secondary btn-block" id="btn-pwa-install" type="button" style="display: ${pwaManager.canInstall() ? 'flex' : 'none'}; font-size: 13px; justify-content: center;">
+            📲 Install Collection Manager Web App
+          </button>
           <button class="btn btn-outline" id="btn-purge-storage" type="button" style="font-size: 11.5px; padding: 6px 14px; opacity: 0.75; margin: 0 auto;">
             🧹 Clear Browser Cache & Reset Local Data
           </button>
@@ -453,6 +462,25 @@ export const renderAuthPage = () => {
     tabSignIn?.classList.remove('selected');
     if (formSignIn) formSignIn.style.display = 'none';
     if (formSignUp) formSignUp.style.display = 'flex';
+  });
+
+  // Forget saved biometric account on this phone
+  document.getElementById('btn-bio-forget')?.addEventListener('click', () => {
+    const emailBtn = document.getElementById('btn-bio-signin')?.dataset.email || '';
+    if (emailBtn) biometricAuth.removeEnrollment(emailBtn);
+    toast('Cleared saved Face ID shortcut on this device.', 'info');
+    renderAuthPage();
+  });
+
+  // PWA Install Prompt
+  const installBtn = document.getElementById('btn-pwa-install');
+  window.addEventListener('cm:install-ready', () => {
+    if (installBtn) installBtn.style.display = 'flex';
+  });
+  installBtn?.addEventListener('click', async () => {
+    const out = await pwaManager.promptInstall();
+    if (out === 'accepted') toast('Installing Collection Manager Web App...', 'success');
+    else toast('Use browser menu → Add to Home Screen to install.', 'info');
   });
 
   // Biometric Sign In (Face ID / Touch ID / Fingerprint)
@@ -519,6 +547,7 @@ export const renderAuthPage = () => {
 
     // Success!
     const user = authRes.user!;
+    biometricAuth.markSessionUnlocked();
 
     // Silent routing if authorized platform operator signed in
     if (user.role === 'admin' && user.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()) {

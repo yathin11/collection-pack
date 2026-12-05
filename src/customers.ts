@@ -12,7 +12,6 @@ import {
   Customer,
   Loan,
   toast,
-  getSupabase,
 } from './core';
 
 (async () => {
@@ -36,10 +35,14 @@ import {
 
     const g = (id: string) => ((document.getElementById(id) as HTMLInputElement)?.value || '').trim();
 
+    const defMode = org.default_loan_mode || (org.daily_on ? 'daily' : 'weekly');
     const modes = [
-      org.daily_on ? '<option value="daily">Daily Collection</option>' : '',
-      org.weekly_on ? '<option value="weekly">Weekly Collection</option>' : '',
+      org.daily_on ? `<option value="daily" ${defMode === 'daily' ? 'selected' : ''}>Daily Collection</option>` : '',
+      org.weekly_on ? `<option value="weekly" ${defMode === 'weekly' ? 'selected' : ''}>Weekly Collection</option>` : '',
     ].filter(Boolean).join('') || '<option value="daily">Daily Collection</option>';
+    const defIntType = org.default_int_type || 'pct';
+    const defIntVal = org.default_int_val ?? 10;
+    const defInstallments = org.default_installments ?? 50;
 
     const areas = [...new Set(customers.map((c: any) => c.area).filter(Boolean))];
 
@@ -150,20 +153,20 @@ import {
               <div>
                 <label for="it">Interest Type</label>
                 <select id="it">
-                  <option value="pct">Percentage % (e.g. 10%)</option>
-                  <option value="amt">Flat Rupees ₹ (e.g. 1000)</option>
+                  <option value="pct" ${defIntType === 'pct' ? 'selected' : ''}>Percentage % (e.g. 10%)</option>
+                  <option value="amt" ${defIntType === 'amt' ? 'selected' : ''}>Flat Rupees ₹ (e.g. 1000)</option>
                 </select>
               </div>
               <div>
                 <label for="iv">Interest Rate / Value *</label>
-                <input id="iv" type="number" inputmode="decimal" placeholder="10" value="10">
+                <input id="iv" type="number" inputmode="decimal" placeholder="10" value="${defIntVal}">
               </div>
             </div>
 
             <div class="form-row form-row-2">
               <div>
                 <label for="n">Number of Installments (Days / Weeks) *</label>
-                <input id="n" type="number" placeholder="e.g. 50 or 100" value="50">
+                <input id="n" type="number" placeholder="e.g. 50 or 100" value="${defInstallments}">
               </div>
               <div>
                 <label for="st">Loan Start Date</label>
@@ -271,15 +274,19 @@ import {
       const mode = g('mo');
 
       const interestAmt = it === 'pct' ? (P * I) / 100 : I;
-      const totalAmt = P + interestAmt;
-      const instAmt = N > 0 ? totalAmt / N : 0;
+      let totalAmt = P + interestAmt;
+      let instAmt = N > 0 ? totalAmt / N : 0;
+      if (org.round_installment && N > 0) {
+        instAmt = Math.round(instAmt);
+        totalAmt = instAmt * N;
+      }
 
       const previewEl = document.getElementById('pv-text');
       if (previewEl) {
         if (P > 0) {
           previewEl.innerHTML = `
-            Principal: <b>${money(P)}</b> + Interest: <b>${money(interestAmt)}</b> = Total: <b>${money(totalAmt)}</b><br>
-            <span style="color:var(--primary); font-size:15px;">➡️ ${money(instAmt)} per ${mode === 'weekly' ? 'week' : 'day'} for ${N} installments</span>
+            Principal: <b>${money(P)}</b> + Interest: <b>${money(totalAmt - P)}</b> = Total: <b>${money(totalAmt)}</b><br>
+            <span style="color:var(--primary); font-size:15px;">➡️ ${money(instAmt)} per ${mode === 'weekly' ? 'week' : 'day'} for ${N} installments${org.round_installment ? ' (rounded)' : ''}</span>
           `;
         } else {
           previewEl.textContent = 'Enter principal amount above to see loan breakdown.';
@@ -288,7 +295,9 @@ import {
     };
 
     ['pr', 'iv', 'n', 'it', 'mo'].forEach(id => {
-      document.getElementById(id)?.addEventListener('input', calc);
+      const el = document.getElementById(id);
+      el?.addEventListener('input', calc);
+      el?.addEventListener('change', calc);
     });
     calc();
 
@@ -455,10 +464,6 @@ import {
       const loanId = target.dataset.del;
       if (confirm('Are you sure you want to delete this loan and its payment records?')) {
         db.deleteLoan(loanId);
-        const client = getSupabase();
-        if (org.cloud_sync && client) {
-          try { await client.from('loans').delete().eq('id', loanId); } catch {}
-        }
         toast('Loan deleted successfully', 'info');
         location.reload();
       }
@@ -497,16 +502,16 @@ import {
 
         const savedCust = db.saveCustomer(newCustomer);
         cid = savedCust.id;
-
-        const client = getSupabase();
-        if (org.cloud_sync && client) {
-          try { await client.from('customers').insert({ ...savedCust, org_id: org.id }); } catch (e) { console.warn(e); }
-        }
       }
 
       const parentLoanId = g('parent-loan') || null;
       const loanLabel = g('loan-label') || (parentLoanId ? 'Child Loan' : 'Main Loan');
-      const total = P + (g('it') === 'pct' ? (P * I) / 100 : I);
+      let total = P + (g('it') === 'pct' ? (P * I) / 100 : I);
+      let inst = Math.round((total / N) * 100) / 100;
+      if (org.round_installment && N > 0) {
+        inst = Math.round(total / N);
+        total = inst * N;
+      }
       const newLoan: Partial<Loan> = {
         customer_id: cid,
         parent_loan_id: parentLoanId,
@@ -517,18 +522,18 @@ import {
         int_val: I,
         total,
         n: N,
-        inst: total / N,
+        inst,
         start_date: g('st') || today(),
       };
 
-      const savedLoan = db.saveLoan(newLoan);
-      const client = getSupabase();
-      if (org.cloud_sync && client) {
-        try { await client.from('loans').insert({ ...savedLoan, org_id: org.id }); } catch (e) { console.warn(e); }
-      }
+      db.saveLoan(newLoan);
 
       toast(`${parentLoanId ? 'Child Loan' : 'Loan'} saved successfully!`, 'success');
       setTimeout(() => location.href = 'customers.html', 350);
+    });
+    window.addEventListener('cm:data-updated', () => {
+      const formOpen = (document.getElementById('form-details') as HTMLDetailsElement | null)?.open;
+      if (!formOpen) renderList();
     });
   } catch (err: any) {
     console.error('Customers render failure:', err);

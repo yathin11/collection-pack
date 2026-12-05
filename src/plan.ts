@@ -170,6 +170,7 @@ async function render() {
   try {
     await boot();
     await render();
+    window.addEventListener('cm:data-updated', () => { void render(); });
   } catch (err: any) {
     console.error('Plan day render failure:', err);
     toast('Error loading day planner: ' + (err.message || 'Error'), 'error');
