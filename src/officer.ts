@@ -67,7 +67,7 @@ function renderOfficerPortal() {
     <div style="max-width: 460px; margin: 18px auto 0; padding: 0 4px;">
       <header class="enterprise-navbar" style="margin-bottom: 18px;">
         <div class="enterprise-logo-wrap">
-          <div class="enterprise-logo-icon" style="background: linear-gradient(180deg, #059669 0%, #047857 100%); border-color: #065f46; box-shadow: inset 0 1px 0 rgba(255,255,255,0.28), 0 2px 6px rgba(5,150,105,0.28);">${svgOfficer}</div>
+          <div class="enterprise-logo-icon" style="background: var(--success); border-color: rgba(255,255,255,0.4); box-shadow: inset 0 1.5px 1px rgba(255,255,255,0.45), 0 4px 12px rgba(5,150,105,0.28);">${svgOfficer}</div>
           <div>
             <div class="enterprise-brand-title">Field Officer Portal</div>
             <div class="enterprise-brand-subtitle">${esc(preBiz || 'Collection Operations')}</div>

@@ -104,17 +104,17 @@ import {
           </div>
         ` : ''}
 
-        <!-- Hero Brushed-Titanium Collection Command Card -->
+        <!-- Hero Today Collection Progress Card -->
         <div class="card hero-command-card">
           <div class="card-title-row">
             <div>
               <span class="sub-label">Today's Collection Progress</span>
-              <h2 style="font-size: 28px; font-weight: 800; color: #ffffff; letter-spacing: -0.03em; margin-top: 3px; font-variant-numeric: tabular-nums;">
-                ${money(collectedToday)} <span style="font-size: 15px; font-weight: 500; color: #94a3b8;">/ ${money(targetToday)}</span>
+              <h2 style="font-size: 28px; font-weight: 800; color: var(--tx); letter-spacing: -0.03em; margin-top: 3px; font-variant-numeric: tabular-nums;">
+                ${money(collectedToday)} <span style="font-size: 15px; font-weight: 600; color: var(--mu);">/ ${money(targetToday)}</span>
               </h2>
             </div>
             <div style="text-align: right;">
-              <span class="badge ${progressPercent >= 100 ? 'badge-cloud' : 'badge-local'}" style="font-size: 12.5px; padding: 5px 11px; border-radius: 999px;">
+              <span class="badge ${progressPercent >= 100 ? 'badge-cloud' : 'badge-local'}" style="font-size: 12.5px; padding: 5px 12px;">
                 ${progressPercent}% Complete
               </span>
             </div>

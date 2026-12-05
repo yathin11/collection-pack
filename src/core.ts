@@ -533,10 +533,8 @@ export function initTheme() {
   const saved = localStorage.getItem('cm_theme');
   if (saved) {
     document.documentElement.setAttribute('data-theme', saved);
-  } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-    document.documentElement.setAttribute('data-theme', 'dark');
   } else {
-    document.documentElement.setAttribute('data-theme', 'dark');
+    document.documentElement.setAttribute('data-theme', 'light');
   }
   if (typeof document !== 'undefined' && !document.getElementById('cm-font-loader')) {
     const link = document.createElement('link');

@@ -192,7 +192,7 @@ export const renderAuthPage = () => {
 
         <div class="saas-auth-card">
           <div class="saas-auth-header">
-            <div style="width: 52px; height: 52px; border-radius: 14px; background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%); display: flex; align-items: center; justify-content: center; font-size: 26px; margin: 0 auto 14px; box-shadow: 0 4px 14px rgba(245, 158, 11, 0.3);">
+            <div style="width: 52px; height: 52px; border-radius: 16px; background: var(--warning-light); color: var(--warning); border: 1px solid var(--warning-border); display: flex; align-items: center; justify-content: center; font-size: 24px; margin: 0 auto 14px; box-shadow: var(--skeuo-bevel), var(--shadow-sm);">
               ⏳
             </div>
             <h2 class="saas-auth-title">Workspace Activation Pending</h2>
@@ -254,7 +254,7 @@ export const renderAuthPage = () => {
 
         <div class="saas-auth-card">
           <div class="saas-auth-header">
-            <div style="width: 52px; height: 52px; border-radius: 14px; background: linear-gradient(135deg, var(--success) 0%, #047857 100%); display: flex; align-items: center; justify-content: center; font-size: 26px; margin: 0 auto 14px; box-shadow: 0 4px 14px rgba(16, 185, 129, 0.3);">
+            <div style="width: 52px; height: 52px; border-radius: 16px; background: var(--success-light); color: var(--success); border: 1px solid var(--success-border); display: flex; align-items: center; justify-content: center; font-size: 24px; margin: 0 auto 14px; box-shadow: var(--skeuo-bevel), var(--shadow-sm);">
               🏢
             </div>
             <h2 class="saas-auth-title">Initialize Business Workspace</h2>
