@@ -536,7 +536,14 @@ export function initTheme() {
   } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
     document.documentElement.setAttribute('data-theme', 'dark');
   } else {
-    document.documentElement.setAttribute('data-theme', 'light');
+    document.documentElement.setAttribute('data-theme', 'dark');
+  }
+  if (typeof document !== 'undefined' && !document.getElementById('cm-font-loader')) {
+    const link = document.createElement('link');
+    link.id = 'cm-font-loader';
+    link.rel = 'stylesheet';
+    link.href = 'https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap';
+    document.head.appendChild(link);
   }
 }
 

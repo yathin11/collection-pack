@@ -112,7 +112,7 @@ export const renderAuthPage = () => {
       </div>
 
       <h1 class="hero-main-title">
-        Institutional-Grade Loan Operations & Field Collection Infrastructure
+        Institutional-Grade <span class="hero-highlight">Loan Operations</span> & Field Collection OS
       </h1>
 
       <p class="hero-main-desc">

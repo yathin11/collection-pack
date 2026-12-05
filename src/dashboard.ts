@@ -104,37 +104,37 @@ import {
           </div>
         ` : ''}
 
-        <!-- Hero Today Collection Target Card -->
-        <div class="card" style="background: linear-gradient(135deg, var(--card) 0%, var(--card-subtle) 100%); border-left: 4px solid var(--primary);">
+        <!-- Hero Brushed-Titanium Collection Command Card -->
+        <div class="card hero-command-card">
           <div class="card-title-row">
             <div>
               <span class="sub-label">Today's Collection Progress</span>
-              <h2 style="font-size: 26px; font-weight: 800; color: var(--tx); margin-top: 2px;">
-                ${money(collectedToday)} <span style="font-size: 16px; font-weight: 500; color: var(--mu);">/ target ${money(targetToday)}</span>
+              <h2 style="font-size: 28px; font-weight: 800; color: #ffffff; letter-spacing: -0.03em; margin-top: 3px; font-variant-numeric: tabular-nums;">
+                ${money(collectedToday)} <span style="font-size: 15px; font-weight: 500; color: #94a3b8;">/ ${money(targetToday)}</span>
               </h2>
             </div>
             <div style="text-align: right;">
-              <span class="badge ${progressPercent >= 100 ? 'badge-cloud' : 'badge-local'}" style="font-size: 13px; padding: 4px 10px;">
+              <span class="badge ${progressPercent >= 100 ? 'badge-cloud' : 'badge-local'}" style="font-size: 12.5px; padding: 5px 11px; border-radius: 999px;">
                 ${progressPercent}% Complete
               </span>
             </div>
           </div>
 
-          <div class="progress-bar" style="height: 10px; margin: 12px 0 16px;">
+          <div class="progress-bar" style="height: 10px; margin: 12px 0 18px;">
             <div class="progress-fill" style="width: ${progressPercent}%;"></div>
           </div>
 
           <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px;">
             <a class="btn btn-primary" href="today.html" style="flex: 1 1 200px;">
-              🚀 Start Today's Collection (${list.length} stops)
+              Start Collection (${list.length} stops)
             </a>
             ${perms.can_add_customer ? `
               <a class="btn btn-secondary" href="customers.html" style="flex: 1 1 120px;">
-                ＋ Add Loan
+                + Add Loan
               </a>
             ` : ''}
             <a class="btn btn-secondary" href="route.html" style="flex: 1 1 120px;">
-              🧭 Map Route
+              Map Route
             </a>
           </div>
         </div>
