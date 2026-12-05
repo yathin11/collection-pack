@@ -2,6 +2,8 @@ import {
   boot,
   db,
   userManager,
+  inviteManager,
+  auditLog,
   authSession,
   biometricAuth,
   pwaManager,
@@ -211,8 +213,46 @@ const csv = (r: any[]) => {
         </div>
 
         <details style="margin-top: 8px; padding-top: 10px; border-top: 1px dashed var(--card-border);">
-          <summary style="font-size: 13.5px; font-weight: 700; color: var(--accent); cursor: pointer;">
-            ＋ Create Collection Officer ID & Shareable Portal Link
+          <summary style="font-size: 13.5px; font-weight: 700; color: var(--success); cursor: pointer;">
+            🔐 Create Encrypted Officer Invite Link (Recommended — Officer sets own password)
+          </summary>
+          <div style="margin-top: 12px; display: grid; gap: 10px;">
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px;">
+              <div class="form-field">
+                <label for="inv-c-name">Officer Name *</label>
+                <input id="inv-c-name" placeholder="e.g. Suresh Field">
+              </div>
+              <div class="form-field">
+                <label for="inv-c-code">Officer ID *</label>
+                <input id="inv-c-code" placeholder="e.g. OFF-01" value="OFF-${String(staffList.length + 1).padStart(2, '0')}">
+              </div>
+              <div class="form-field">
+                <label for="inv-c-passcode">Invite Passcode (4+ chars) *</label>
+                <input id="inv-c-passcode" placeholder="e.g. 4829" value="${Math.floor(1000 + Math.random() * 9000)}">
+              </div>
+            </div>
+            <div class="form-field">
+              <label for="inv-c-area">Assigned Area (Optional)</label>
+              <input id="inv-c-area" placeholder="e.g. North Zone">
+            </div>
+            <div style="display:flex; gap:14px; flex-wrap:wrap; font-size:13px;">
+              <label style="display:flex; align-items:center; gap:6px; margin:0; cursor:pointer;">
+                <input type="checkbox" id="inv-c-add" style="width:18px; height:18px;"> Allow Adding Loans
+              </label>
+              <label style="display:flex; align-items:center; gap:6px; margin:0; cursor:pointer;">
+                <input type="checkbox" id="inv-c-ledger" checked style="width:18px; height:18px;"> Allow Viewing Full Ledger
+              </label>
+            </div>
+            <button class="btn btn-primary" id="btn-create-invite" type="button" style="background:var(--success); border-color:var(--success);">
+              🔐 Generate Encrypted Invite Link
+            </button>
+            <div id="invite-result-box" style="display:none; padding:10px 12px; background:var(--in); border:1px solid var(--success); border-radius:var(--radius-sm); font-size:12px;"></div>
+          </div>
+        </details>
+
+        <details style="margin-top: 8px; padding-top: 10px; border-top: 1px dashed var(--card-border);">
+          <summary style="font-size: 13px; font-weight: 600; color: var(--accent); cursor: pointer;">
+            ＋ Add Collector Directly (With Initial Password)
           </summary>
           <div style="margin-top: 12px; display: grid; gap: 10px;">
             <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px;">
@@ -235,8 +275,8 @@ const csv = (r: any[]) => {
                 <input id="st-email" type="email" placeholder="agent@business.com">
               </div>
               <div class="form-field">
-                <label for="st-pass">Initial Password *</label>
-                <input id="st-pass" type="password" placeholder="Min 6 characters">
+                <label for="st-pass">Initial Password (min 8 chars) *</label>
+                <input id="st-pass" type="password" placeholder="Min 8 characters">
               </div>
             </div>
             <div class="form-field">
@@ -472,7 +512,82 @@ const csv = (r: any[]) => {
           ` : ''}
         </div>
       </div>
+
+      ${!isCollector ? (() => {
+        const wsLogs = auditLog.getLogs(ws.id).slice(0, 12);
+        return `
+          <div class="card">
+            <div class="card-title-row">
+              <h2 class="card-title">🛡️ Workspace Security & Audit Trail</h2>
+              <span class="badge badge-local">Immutable</span>
+            </div>
+            ${wsLogs.length > 0 ? `
+              <div class="ledger-table-wrap">
+                <table class="ledger-table">
+                  <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Details</th></tr></thead>
+                  <tbody>
+                    ${wsLogs.map(l => `
+                      <tr>
+                        <td>${new Date(l.created_at).toLocaleString('en-IN', { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' })}</td>
+                        <td>${esc(l.actor_email || l.actor_id)}</td>
+                        <td><b>${esc(l.action)}</b></td>
+                        <td><code>${esc(l.target_id || '-')}</code></td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            ` : '<p style="font-size:12.5px; color:var(--mu);">Security events (logins, invites, payments, undos) appear here automatically.</p>'}
+          </div>
+        `;
+      })() : ''}
     `;
+
+    // Encrypted Officer Invite Generator
+    document.getElementById('btn-create-invite')?.addEventListener('click', async () => {
+      if (!curUser) return;
+      const officerName = (document.getElementById('inv-c-name') as HTMLInputElement).value.trim();
+      const staffCode = (document.getElementById('inv-c-code') as HTMLInputElement).value.trim();
+      const passcode = (document.getElementById('inv-c-passcode') as HTMLInputElement).value.trim();
+      const assigned_area = (document.getElementById('inv-c-area') as HTMLInputElement).value.trim();
+      const can_add_customer = (document.getElementById('inv-c-add') as HTMLInputElement).checked;
+      const can_view_ledger = (document.getElementById('inv-c-ledger') as HTMLInputElement).checked;
+
+      const res = await inviteManager.createInvite(curUser, ws, officerName, staffCode, passcode, {
+        can_collect: true,
+        can_add_customer,
+        can_view_ledger,
+        can_delete: false,
+        assigned_area: assigned_area || undefined,
+      });
+
+      if (!res.success || !res.shareUrl) {
+        toast(res.error || 'Could not generate invite link', 'error');
+        return;
+      }
+
+      const box = document.getElementById('invite-result-box');
+      if (box) {
+        box.style.display = 'block';
+        box.innerHTML = `
+          <div><b>✓ Encrypted Invite Created for ${esc(officerName)} (${esc(res.invite?.staff_code || staffCode)})</b></div>
+          <div style="margin:4px 0;">Invite Passcode (share separately): <code>${esc(passcode)}</code></div>
+          <input readonly value="${esc(res.shareUrl)}" style="font-size:11px; margin:6px 0;" onclick="this.select()">
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button class="btn btn-primary" id="btn-copy-inv-url" type="button" style="font-size:12px;">📋 Copy Link</button>
+            <button class="btn btn-secondary" id="btn-wa-inv-url" type="button" style="font-size:12px;">💬 Send on WhatsApp</button>
+          </div>
+        `;
+        document.getElementById('btn-copy-inv-url')?.addEventListener('click', async () => {
+          try { await navigator.clipboard.writeText(res.shareUrl!); toast('Invite Link copied!', 'success'); } catch {}
+        });
+        document.getElementById('btn-wa-inv-url')?.addEventListener('click', () => {
+          const msg = `Activate your Collection Officer account for ${ws.name}.\nOfficer ID: ${res.invite?.staff_code}\nInvite Passcode: ${passcode}\nOpen Link:\n${res.shareUrl}`;
+          window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
+        });
+      }
+      toast('Encrypted Officer Invite Link ready!', 'success');
+    });
 
     // Staff Management Events (Business Admin)
     document.getElementById('btn-add-staff')?.addEventListener('click', async () => {
@@ -504,10 +619,14 @@ const csv = (r: any[]) => {
 
     const buildOfficerShareUrl = (uid: string) => {
       const st = userManager.getUsers().find(u => u.id === uid && u.workspace_id === ws.id);
-      const token = cloudSync.exportSyncBundle(ws.id);
       const base = location.origin + location.pathname.replace(/[^/]*$/, 'officer.html');
       const idParam = encodeURIComponent(st?.staff_code || st?.email || '');
       const bizParam = encodeURIComponent(ws.name);
+      // Avoid putting workspace customer/loan data into URLs when live Supabase is active
+      if (getSupabase()) {
+        return { st, url: `${base}?id=${idParam}&biz=${bizParam}` };
+      }
+      const token = cloudSync.exportSyncBundle(ws.id);
       return { st, url: `${base}?id=${idParam}&biz=${bizParam}&sync=${encodeURIComponent(token)}` };
     };
 

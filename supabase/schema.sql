@@ -1,127 +1,30 @@
 -- =============================================================
--- Collection Manager - Multi-Tenant Workspace & Approval Schema
+-- Collection Manager Enterprise - Bank-Grade Security & Multi-Tenant Schema
+-- Enforces Supabase Auth JWTs, Strict Tenant RLS, RBAC & Immutable Audit Logs
 -- Run once in Supabase > SQL Editor
 -- =============================================================
 
--- 1. Profiles & Admin Approval System
-create table if not exists profiles (
-  id uuid primary key references auth.users on delete cascade,
-  email text not null,
-  name text,
-  role text not null default 'owner' check (role in ('admin', 'owner', 'collector')),
-  status text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
-  workspace_id uuid,
-  created_at timestamptz default now(),
-  approved_at timestamptz
-);
-
--- 2. Organizations / Workspaces
-create table if not exists orgs (
-  id uuid primary key default gen_random_uuid(),
-  name text not null,
-  owner_id uuid references auth.users on delete cascade,
-  daily_on boolean default true,
-  weekly_on boolean default true,
-  currency text default 'INR',
-  created_at timestamptz default now()
-);
-
--- Link workspace_id FK
-alter table profiles add constraint fk_profile_workspace foreign key (workspace_id) references orgs(id) on delete set null;
-
--- 3. Workspace Membership
-create table if not exists members (
-  user_id uuid references auth.users on delete cascade,
-  org_id uuid references orgs on delete cascade,
-  role text not null default 'owner' check (role in ('admin', 'owner', 'collector')),
-  primary key (user_id, org_id)
-);
-
--- Helper to check if caller is an approved admin
-create or replace function is_admin() returns boolean language sql stable security definer set search_path = public as $$
-  select exists (
-    select 1 from profiles where id = auth.uid() and role = 'admin' and status = 'approved'
-  );
-$$;
-
--- Helper to retrieve current user's workspace
-create or replace function my_org() returns uuid language sql stable security definer set search_path = public as $$
-  select coalesce(
-    (select workspace_id from profiles where id = auth.uid() and status = 'approved' limit 1),
-    (select org_id from members where user_id = auth.uid() limit 1)
-  );
-$$;
-
--- 4. Business Core Tables
-create table if not exists customers (
-  id uuid primary key default gen_random_uuid(),
-  org_id uuid not null default my_org() references orgs on delete cascade,
-  name text not null,
-  phone text not null,
-  area text,
-  village text,
-  address text,
-  loc text,
-  id_note text,
-  guarantor text,
-  notes text,
-  created_at timestamptz default now()
-);
-
-create table if not exists loans (
-  id uuid primary key default gen_random_uuid(),
-  org_id uuid not null default my_org() references orgs on delete cascade,
-  customer_id uuid not null references customers on delete cascade,
-  parent_loan_id uuid references loans on delete set null,
-  loan_label text default 'Main Loan',
-  mode text not null check (mode in ('daily', 'weekly')),
-  principal numeric not null,
-  int_type text not null check (int_type in ('pct', 'amt')),
-  int_val numeric not null default 0,
-  total numeric not null,
-  n int not null,
-  inst numeric not null,
-  start_date date not null,
-  created_at timestamptz default now()
-);
-
-create table if not exists payments (
-  id uuid primary key default gen_random_uuid(),
-  org_id uuid not null default my_org() references orgs on delete cascade,
-  loan_id uuid not null references loans on delete cascade,
-  paid_on date not null default current_date,
-  amount numeric not null check (amount > 0),
-  pay_mode text not null default 'cash' check (pay_mode in ('cash', 'upi', 'bank')),
-  pay_type text not null default 'installment' check (pay_type in ('installment', 'partial', 'advance', 'settlement', 'penalty')),
-  by_user text,
-  collected_by_name text,
-  notes text,
-  created_at timestamptz default now()
-);
-
--- =============================================================
--- Cross-Device Directory & Workspace Sync Tables (App Engine v3.0+)
--- Text IDs + Workspace-Scoped Sync across Laptop, Owner App & Officer App
--- =============================================================
+-- 1. Core Tenant Directory & Role Table (Linked strictly to auth.users)
 create table if not exists cm_users (
-  id text primary key,
+  id text primary key, -- matches auth.uid()::text
   email text unique not null,
   staff_code text,
   name text not null,
   phone text default '',
   business_name text,
   role text not null default 'owner' check (role in ('admin', 'owner', 'collector')),
-  status text not null default 'pending' check (status in ('pending', 'approved', 'rejected', 'active')),
-  password_hash text not null,
+  status text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
   workspace_id text,
   permissions jsonb,
-  created_at text,
+  device_id text,
+  created_at text default to_char(now(), 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
   approved_by text,
   approved_at text,
   email_verified boolean default false,
   updated_at timestamptz default now()
 );
 
+-- 2. Workspaces Table
 create table if not exists cm_workspaces (
   id text primary key,
   name text not null,
@@ -138,12 +41,29 @@ create table if not exists cm_workspaces (
   default_installments int default 50,
   round_installment boolean default false,
   auto_lock_app boolean default true,
-  created_at text,
+  created_at text default to_char(now(), 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
   cloud_sync boolean default true,
   last_cloud_backup text,
   updated_at timestamptz default now()
 );
 
+-- 3. Officer Invite Tokens (Server-verified claiming via RPC)
+create table if not exists cm_invites (
+  id text primary key,
+  workspace_id text not null,
+  business_name text not null,
+  staff_code text not null,
+  officer_name text not null,
+  invite_hash text not null,
+  permissions jsonb,
+  created_by text not null,
+  claimed_by text,
+  used_at timestamptz,
+  expires_at timestamptz not null default (now() + interval '7 days'),
+  created_at timestamptz default now()
+);
+
+-- 4. Workspace Data Tables
 create table if not exists cm_customers (
   id text primary key,
   workspace_id text not null,
@@ -169,12 +89,12 @@ create table if not exists cm_loans (
   parent_loan_id text,
   loan_label text default 'Main Loan',
   mode text not null default 'daily',
-  principal numeric not null,
+  principal numeric not null check (principal > 0),
   int_type text not null default 'pct',
   int_val numeric not null default 0,
-  total numeric not null,
-  n int not null,
-  inst numeric not null,
+  total numeric not null check (total >= principal),
+  n int not null check (n > 0),
+  inst numeric not null check (inst > 0),
   start_date text not null,
   created_at text,
   updated_at timestamptz default now()
@@ -186,7 +106,7 @@ create table if not exists cm_payments (
   org_id text,
   loan_id text not null,
   paid_on text not null,
-  amount numeric not null,
+  amount numeric not null check (amount > 0),
   pay_mode text not null default 'cash',
   pay_type text not null default 'installment',
   by_user text,
@@ -232,63 +152,254 @@ create table if not exists cm_shifts (
   updated_at timestamptz default now()
 );
 
+-- 5. Immutable Security & Transaction Audit Log (Insert + Read only, zero Update/Delete)
+create table if not exists audit_logs (
+  id text primary key,
+  workspace_id text,
+  actor_id text not null,
+  actor_email text,
+  actor_role text,
+  action text not null,
+  target_id text,
+  details jsonb,
+  created_at timestamptz default now()
+);
+
+-- Indexes
+create index if not exists idx_cm_users_ws on cm_users (workspace_id);
 create index if not exists idx_cm_customers_ws on cm_customers (workspace_id);
 create index if not exists idx_cm_loans_ws on cm_loans (workspace_id);
 create index if not exists idx_cm_payments_ws on cm_payments (workspace_id, paid_on);
 create index if not exists idx_cm_plan_ws on cm_plan_days (workspace_id, day);
 create index if not exists idx_cm_shifts_ws on cm_shifts (workspace_id, shift_date);
+create index if not exists idx_audit_ws on audit_logs (workspace_id, created_at desc);
 
+-- 6. Server-Verified Identity Helpers (Security Definer)
+create or replace function is_admin() returns boolean language sql stable security definer set search_path = public as $$
+  select exists (
+    select 1 from cm_users
+    where id = auth.uid()::text and role = 'admin' and status = 'approved'
+  );
+$$;
+
+create or replace function my_org() returns text language sql stable security definer set search_path = public as $$
+  select workspace_id from cm_users
+  where id = auth.uid()::text and status = 'approved'
+  limit 1;
+$$;
+
+create or replace function my_role() returns text language sql stable security definer set search_path = public as $$
+  select role from cm_users
+  where id = auth.uid()::text and status = 'approved'
+  limit 1;
+$$;
+
+create or replace function is_ws_owner(ws_id text) returns boolean language sql stable security definer set search_path = public as $$
+  select exists (
+    select 1 from cm_users
+    where id = auth.uid()::text
+      and role = 'owner'
+      and status = 'approved'
+      and workspace_id = ws_id
+  );
+$$;
+
+-- 7. Privilege-Escalation Prevention Trigger on cm_users
+create or replace function guard_cm_users_privilege() returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  -- SQL Editor / service role / SECURITY DEFINER RPCs have auth.uid() null or bypass via GUC
+  if auth.uid() is null or current_setting('app.bypass_user_guard', true) = 'on' then
+    return new;
+  end if;
+
+  if is_admin() then
+    return new;
+  end if;
+
+  if tg_op = 'INSERT' then
+    -- Normal client signup cannot self-approve or become admin
+    new.id := auth.uid()::text;
+    new.role := 'owner';
+    new.status := 'pending';
+    new.workspace_id := null;
+    return new;
+  end if;
+
+  if tg_op = 'UPDATE' then
+    -- Owner managing collectors strictly within their own workspace
+    if old.role = 'collector' and is_ws_owner(old.workspace_id) then
+      new.role := 'collector';
+      new.workspace_id := old.workspace_id;
+      return new;
+    end if;
+
+    -- Self-update: preserve role, status, and only allow owner attaching initial workspace_id
+    new.role := old.role;
+    new.status := old.status;
+    if not (old.role = 'owner' and old.status = 'approved' and old.workspace_id is null and new.workspace_id is not null) then
+      new.workspace_id := old.workspace_id;
+    end if;
+    return new;
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_guard_cm_users on cm_users;
+create trigger trg_guard_cm_users
+  before insert or update on cm_users
+  for each row execute function guard_cm_users_privilege();
+
+-- 8. Server-Verified Officer Invite Claim RPC
+create or replace function claim_officer_invite(
+  p_invite_id text,
+  p_invite_hash text,
+  p_name text default null,
+  p_phone text default ''
+) returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  v_uid text := auth.uid()::text;
+  v_email text;
+  v_inv cm_invites%rowtype;
+begin
+  if v_uid is null then
+    return jsonb_build_object('ok', false, 'error', 'Authentication required');
+  end if;
+
+  select * into v_inv from cm_invites where id = p_invite_id;
+  if not found then
+    return jsonb_build_object('ok', false, 'error', 'Invite not found');
+  end if;
+  if v_inv.used_at is not null then
+    return jsonb_build_object('ok', false, 'error', 'Invite already claimed');
+  end if;
+  if v_inv.expires_at < now() then
+    return jsonb_build_object('ok', false, 'error', 'Invite expired');
+  end if;
+  if v_inv.invite_hash <> p_invite_hash then
+    return jsonb_build_object('ok', false, 'error', 'Invalid invite code');
+  end if;
+
+  select email into v_email from auth.users where id = auth.uid();
+
+  perform set_config('app.bypass_user_guard', 'on', true);
+
+  insert into cm_users (id, email, staff_code, name, phone, business_name, role, status, workspace_id, permissions, approved_by, approved_at, email_verified)
+  values (
+    v_uid,
+    coalesce(v_email, ''),
+    v_inv.staff_code,
+    coalesce(nullif(trim(p_name), ''), v_inv.officer_name),
+    coalesce(p_phone, ''),
+    v_inv.business_name,
+    'collector',
+    'approved',
+    v_inv.workspace_id,
+    v_inv.permissions,
+    v_inv.created_by,
+    to_char(now(), 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+    true
+  )
+  on conflict (id) do update set
+    staff_code = excluded.staff_code,
+    role = 'collector',
+    status = 'approved',
+    workspace_id = excluded.workspace_id,
+    permissions = excluded.permissions;
+
+  update cm_invites set used_at = now(), claimed_by = v_uid where id = v_inv.id;
+
+  perform set_config('app.bypass_user_guard', 'off', true);
+
+  return jsonb_build_object('ok', true, 'workspace_id', v_inv.workspace_id, 'staff_code', v_inv.staff_code);
+end;
+$$;
+
+-- 9. Strict Row-Level Security Policies (Zero Anonymous Access)
 alter table cm_users enable row level security;
 alter table cm_workspaces enable row level security;
+alter table cm_invites enable row level security;
 alter table cm_customers enable row level security;
 alter table cm_loans enable row level security;
 alter table cm_payments enable row level security;
 alter table cm_plan_days enable row level security;
 alter table cm_shifts enable row level security;
+alter table audit_logs enable row level security;
 
-create policy "cm_users_public_sync" on cm_users for all using (true) with check (true);
-create policy "cm_workspaces_public_sync" on cm_workspaces for all using (true) with check (true);
-create policy "cm_customers_public_sync" on cm_customers for all using (true) with check (true);
-create policy "cm_loans_public_sync" on cm_loans for all using (true) with check (true);
-create policy "cm_payments_public_sync" on cm_payments for all using (true) with check (true);
-create policy "cm_plan_days_public_sync" on cm_plan_days for all using (true) with check (true);
-create policy "cm_shifts_public_sync" on cm_shifts for all using (true) with check (true);
-
-create table if not exists plan_days (
-  id uuid primary key default gen_random_uuid(),
-  org_id uuid not null default my_org() references orgs on delete cascade,
-  day date not null,
-  loan_id uuid not null references loans on delete cascade,
-  unique (day, loan_id)
-);
-
-create index if not exists idx_customers_org on customers (org_id);
-create index if not exists idx_loans_org on loans (org_id);
-create index if not exists idx_loans_customer on loans (customer_id);
-create index if not exists idx_payments_loan on payments (loan_id, paid_on);
-
--- 5. Row Level Security Policies
-alter table profiles enable row level security;
-alter table orgs enable row level security;
-alter table members enable row level security;
-
--- Profiles: users can read their own profile; admins can read & update all
-create policy "own profile" on profiles for select using (id = auth.uid() or is_admin());
-create policy "user inserts profile" on profiles for insert with check (id = auth.uid());
-create policy "admin updates profiles" on profiles for update using (is_admin() or id = auth.uid());
-
--- Orgs: members can view their org; admins can view all
-create policy "org access" on orgs for select using (id = my_org() or is_admin());
-create policy "org insert" on orgs for insert with check (auth.uid() is not null);
-create policy "org update" on orgs for update using (id = my_org() or is_admin());
-
--- Members
-create policy "member access" on members for all using (org_id = my_org() or is_admin());
-
--- Data tables
-do $$ declare t text; begin
-  foreach t in array array['customers', 'loans', 'payments', 'plan_days'] loop
-    execute format('alter table %I enable row level security', t);
-    execute format('create policy "%s_access" on %I for all using (org_id = my_org() or is_admin()) with check (org_id = my_org() or is_admin())', t, t);
+-- Drop any legacy permissive policies if re-running script
+do $$ declare r record; begin
+  for r in select policyname, tablename from pg_policies where schemaname = 'public' and tablename like 'cm_%' or tablename = 'audit_logs' loop
+    execute format('drop policy if exists %I on %I', r.policyname, r.tablename);
   end loop;
 end $$;
+
+-- cm_users policies
+create policy "users_select" on cm_users for select using (
+  id = auth.uid()::text or is_admin() or is_ws_owner(workspace_id)
+);
+create policy "users_insert" on cm_users for insert with check (
+  id = auth.uid()::text or is_admin()
+);
+create policy "users_update" on cm_users for update using (
+  id = auth.uid()::text or is_admin() or (role = 'collector' and is_ws_owner(workspace_id))
+);
+create policy "users_delete" on cm_users for delete using (
+  is_admin() or (role = 'collector' and is_ws_owner(workspace_id))
+);
+
+-- cm_workspaces policies
+create policy "ws_select" on cm_workspaces for select using (
+  id = my_org() or owner_id = auth.uid()::text or is_admin()
+);
+create policy "ws_insert" on cm_workspaces for insert with check (
+  auth.uid() is not null and owner_id = auth.uid()::text
+);
+create policy "ws_update" on cm_workspaces for update using (
+  is_ws_owner(id) or is_admin()
+);
+create policy "ws_delete" on cm_workspaces for delete using (is_admin());
+
+-- cm_invites policies (strictly Owner of workspace only)
+create policy "invites_owner" on cm_invites for all using (
+  is_ws_owner(workspace_id) or is_admin()
+) with check (
+  is_ws_owner(workspace_id) or is_admin()
+);
+
+-- Workspace business tables (Authenticated approved members only; Collectors cannot delete customers/loans)
+create policy "cust_select" on cm_customers for select using (workspace_id = my_org() or is_admin());
+create policy "cust_write" on cm_customers for insert with check (workspace_id = my_org());
+create policy "cust_update" on cm_customers for update using (workspace_id = my_org());
+create policy "cust_delete" on cm_customers for delete using (is_ws_owner(workspace_id) or is_admin());
+
+create policy "loan_select" on cm_loans for select using (workspace_id = my_org() or is_admin());
+create policy "loan_write" on cm_loans for insert with check (workspace_id = my_org());
+create policy "loan_update" on cm_loans for update using (workspace_id = my_org());
+create policy "loan_delete" on cm_loans for delete using (is_ws_owner(workspace_id) or is_admin());
+
+create policy "pay_select" on cm_payments for select using (workspace_id = my_org() or is_admin());
+create policy "pay_write" on cm_payments for insert with check (workspace_id = my_org());
+create policy "pay_update" on cm_payments for update using (workspace_id = my_org());
+create policy "pay_delete" on cm_payments for delete using (workspace_id = my_org());
+
+create policy "plan_all" on cm_plan_days for all using (workspace_id = my_org() or is_admin()) with check (workspace_id = my_org());
+
+create policy "shift_select" on cm_shifts for select using (workspace_id = my_org() or is_admin());
+create policy "shift_write" on cm_shifts for insert with check (workspace_id = my_org() and officer_id = auth.uid()::text);
+create policy "shift_update" on cm_shifts for update using (workspace_id = my_org() and (officer_id = auth.uid()::text or is_ws_owner(workspace_id)));
+
+-- Immutable audit_logs (Insert + Read only; zero Update/Delete policies)
+create policy "audit_insert" on audit_logs for insert with check (
+  auth.uid() is not null and actor_id = auth.uid()::text
+);
+create policy "audit_select" on audit_logs for select using (
+  is_admin() or is_ws_owner(workspace_id)
+);
+
+-- =============================================================
+-- ADMIN BOOTSTRAP STEP (Run ONCE manually with your admin email):
+-- After signing up your admin user via Supabase Auth or login page:
+-- update cm_users set role = 'admin', status = 'approved', email_verified = true
+-- where email = 'YOUR_ADMIN_EMAIL@domain.com';
+-- =============================================================

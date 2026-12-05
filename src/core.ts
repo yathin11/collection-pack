@@ -210,12 +210,11 @@ export interface Row {
 }
 
 // -------------------------------------------------------------
-// Constants & Secure Super Admin Config
+// Bank-Grade Cryptography: Salted PBKDF2, AES-256-GCM & Brute-Force Guard
+// (Zero hardcoded admin emails or password hashes in client JS)
 // -------------------------------------------------------------
-export const SUPER_ADMIN_EMAIL = 'yathinm316@gmail.com';
-export const DEFAULT_ADMIN_EMAIL = SUPER_ADMIN_EMAIL;
-// Cryptographic SHA-256 digest of super admin master password (plain text never exposed)
-const ADMIN_PASS_HASH = '42b3fd8795789a5bd0a373448e269ba32cc0fd92c10d1de3b3ed13c501272cb3';
+export const LOCAL_ADMIN_VAULT_KEY = 'cm_local_admin_vault';
+const RATE_LIMIT_KEY = 'cm_rate_limits';
 
 // Compact pure-JS SHA-256 fallback when crypto.subtle is unavailable (e.g., HTTP LAN on mobile)
 function sha256Fallback(ascii: string): string {
@@ -268,28 +267,177 @@ function sha256Fallback(ascii: string): string {
   return result;
 }
 
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+function randomBytes(len = 16): Uint8Array {
+  const arr = new Uint8Array(len);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(arr);
+  else for (let i = 0; i < len; i++) arr[i] = Math.floor(Math.random() * 256);
+  return arr;
+}
+
 export async function hashPassword(input: string): Promise<string> {
   if (!input) return '';
   try {
     if (typeof crypto !== 'undefined' && crypto.subtle) {
       const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
-      return Array.from(new Uint8Array(buf))
-        .map(b => b.toString(16).padStart(2, '0'))
-        .join('');
+      return bytesToHex(new Uint8Array(buf));
     }
   } catch {}
   return sha256Fallback(input);
 }
 
-export async function verifyAdminPassword(input: string): Promise<boolean> {
-  if (!input) return false;
+/** Salted PBKDF2-HMAC-SHA256 (100,000 iterations) */
+export async function hashPasswordSalted(password: string, existingSaltHex?: string): Promise<string> {
+  if (!password) return '';
+  const salt = existingSaltHex ? hexToBytes(existingSaltHex) : randomBytes(16);
+  const saltHex = bytesToHex(salt);
   try {
-    const hex = await hashPassword(input.trim());
-    return hex === ADMIN_PASS_HASH;
+    if (typeof crypto !== 'undefined' && crypto.subtle) {
+      const baseKey = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+      const derived = await crypto.subtle.deriveBits(
+        { name: 'PBKDF2', salt: salt as BufferSource, iterations: 100000, hash: 'SHA-256' },
+        baseKey,
+        256
+      );
+      return `pb2$100000$${saltHex}$${bytesToHex(new Uint8Array(derived))}`;
+    }
+  } catch {}
+  // Fallback stretched salted digest when crypto.subtle unavailable
+  let h = saltHex + ':' + password;
+  for (let i = 0; i < 500; i++) h = sha256Fallback(h + ':' + saltHex);
+  return `pb2f$500$${saltHex}$${h}`;
+}
+
+export async function verifyPasswordHash(password: string, storedHash: string): Promise<boolean> {
+  if (!password || !storedHash) return false;
+  if (storedHash.startsWith('pb2$') || storedHash.startsWith('pb2f$')) {
+    const parts = storedHash.split('$');
+    if (parts.length !== 4) return false;
+    const saltHex = parts[2];
+    const check = await hashPasswordSalted(password, saltHex);
+    return check === storedHash;
+  }
+  const legacy = await hashPassword(password);
+  return legacy === storedHash;
+}
+
+export async function encryptAES(plaintext: string, passphrase: string): Promise<string> {
+  const bytes = new TextEncoder().encode(plaintext);
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const salt = randomBytes(16);
+    const iv = randomBytes(12);
+    const baseKey = await crypto.subtle.importKey('raw', new TextEncoder().encode(passphrase), 'PBKDF2', false, ['deriveKey']);
+    const aesKey = await crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt: salt as BufferSource, iterations: 50000, hash: 'SHA-256' },
+      baseKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt']
+    );
+    const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv as BufferSource }, aesKey, bytes);
+    return `ENC1:${bytesToHex(salt)}:${bytesToHex(iv)}:${bytesToHex(new Uint8Array(cipher))}`;
+  }
+  throw new Error('Secure WebCrypto AES-GCM requires HTTPS');
+}
+
+export async function decryptAES(token: string, passphrase: string): Promise<string | null> {
+  try {
+    if (!token.startsWith('ENC1:')) return null;
+    const [, saltHex, ivHex, cipherHex] = token.split(':');
+    const salt = hexToBytes(saltHex);
+    const iv = hexToBytes(ivHex);
+    const cipher = hexToBytes(cipherHex);
+    const baseKey = await crypto.subtle.importKey('raw', new TextEncoder().encode(passphrase), 'PBKDF2', false, ['deriveKey']);
+    const aesKey = await crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt: salt as BufferSource, iterations: 50000, hash: 'SHA-256' },
+      baseKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['decrypt']
+    );
+    const plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv as BufferSource }, aesKey, cipher as BufferSource);
+    return new TextDecoder().decode(plainBuf);
   } catch {
-    return false;
+    return null;
   }
 }
+
+export const rateLimiter = {
+  _getMap(): Record<string, { count: number; lockedUntil: number }> {
+    try { return JSON.parse(localStorage.getItem(RATE_LIMIT_KEY) || '{}'); } catch { return {}; }
+  },
+  check(scope: string): { allowed: boolean; waitSeconds: number; attempts: number } {
+    const map = rateLimiter._getMap();
+    const rec = map[scope];
+    if (!rec) return { allowed: true, waitSeconds: 0, attempts: 0 };
+    if (rec.lockedUntil && Date.now() < rec.lockedUntil) {
+      return { allowed: false, waitSeconds: Math.ceil((rec.lockedUntil - Date.now()) / 1000), attempts: rec.count };
+    }
+    if (rec.lockedUntil && Date.now() >= rec.lockedUntil) {
+      delete map[scope];
+      localStorage.setItem(RATE_LIMIT_KEY, JSON.stringify(map));
+      return { allowed: true, waitSeconds: 0, attempts: 0 };
+    }
+    return { allowed: true, waitSeconds: 0, attempts: rec.count };
+  },
+  recordFailure(scope: string, maxAttempts = 5, lockMs = 5 * 60 * 1000): { locked: boolean; remaining: number; waitSeconds: number } {
+    const map = rateLimiter._getMap();
+    const cur = map[scope] || { count: 0, lockedUntil: 0 };
+    cur.count += 1;
+    if (cur.count >= maxAttempts) {
+      cur.lockedUntil = Date.now() + lockMs;
+      map[scope] = cur;
+      localStorage.setItem(RATE_LIMIT_KEY, JSON.stringify(map));
+      return { locked: true, remaining: 0, waitSeconds: Math.ceil(lockMs / 1000) };
+    }
+    map[scope] = cur;
+    localStorage.setItem(RATE_LIMIT_KEY, JSON.stringify(map));
+    return { locked: false, remaining: maxAttempts - cur.count, waitSeconds: 0 };
+  },
+  reset(scope: string) {
+    const map = rateLimiter._getMap();
+    delete map[scope];
+    localStorage.setItem(RATE_LIMIT_KEY, JSON.stringify(map));
+  },
+};
+
+export interface LocalAdminVault {
+  email: string;
+  password_hash: string;
+  created_at: string;
+}
+
+export const localAdminVault = {
+  get(): LocalAdminVault | null {
+    try {
+      const raw = localStorage.getItem(LOCAL_ADMIN_VAULT_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch { return null; }
+  },
+  async setup(email: string, password: string): Promise<LocalAdminVault> {
+    const vault: LocalAdminVault = {
+      email: email.trim().toLowerCase(),
+      password_hash: await hashPasswordSalted(password),
+      created_at: new Date().toISOString(),
+    };
+    localStorage.setItem(LOCAL_ADMIN_VAULT_KEY, JSON.stringify(vault));
+    return vault;
+  },
+  async verify(email: string, password: string): Promise<boolean> {
+    const v = localAdminVault.get();
+    if (!v || v.email !== email.trim().toLowerCase()) return false;
+    return await verifyPasswordHash(password, v.password_hash);
+  },
+};
 
 // -------------------------------------------------------------
 // Supabase Client Setup (Safe & Fault-tolerant)
@@ -414,6 +562,76 @@ export const LS_KEYS = {
   PLAN_DAYS: 'cm_plan_days',
   SHIFTS: 'cm_shifts',
   SYNC_QUEUE: 'cm_sync_queue',
+  INVITES: 'cm_invites',
+  AUDIT_LOGS: 'cm_audit_logs',
+};
+
+export interface AuditLogEntry {
+  id: string;
+  workspace_id?: string | null;
+  actor_id: string;
+  actor_email?: string;
+  actor_role?: string;
+  action: string;
+  target_id?: string;
+  details?: Record<string, any>;
+  created_at: string;
+}
+
+export interface OfficerInvite {
+  id: string;
+  workspace_id: string;
+  business_name: string;
+  staff_code: string;
+  officer_name: string;
+  invite_hash: string;
+  permissions: StaffPermissions;
+  created_by: string;
+  used_at?: string | null;
+  expires_at: string;
+}
+
+export const auditLog = {
+  getLogs(wsId?: string): AuditLogEntry[] {
+    try {
+      const all: AuditLogEntry[] = JSON.parse(localStorage.getItem(LS_KEYS.AUDIT_LOGS) || '[]');
+      return wsId ? all.filter(x => x.workspace_id === wsId) : all;
+    } catch { return []; }
+  },
+  log(action: string, targetId = '', details: Record<string, any> = {}, overrideWsId?: string | null) {
+    try {
+      const curUser = userManager.getCurrentUser();
+      const adm = adminSession.getAdminSession();
+      const wsId = overrideWsId !== undefined ? overrideWsId : db.getCurrentWorkspace()?.id || curUser?.workspace_id || null;
+      const entry: AuditLogEntry = {
+        id: uid(),
+        workspace_id: wsId,
+        actor_id: curUser?.id || adm?.userId || 'anonymous',
+        actor_email: curUser?.email || adm?.email || '',
+        actor_role: curUser?.role || adm?.role || 'guest',
+        action,
+        target_id: targetId,
+        details,
+        created_at: new Date().toISOString(),
+      };
+      const all = auditLog.getLogs();
+      all.unshift(entry);
+      localStorage.setItem(LS_KEYS.AUDIT_LOGS, JSON.stringify(all.slice(0, 400)));
+      const client = getSupabase();
+      if (client && (curUser || adm)) {
+        void client.from('audit_logs').insert({
+          id: entry.id,
+          workspace_id: entry.workspace_id,
+          actor_id: entry.actor_id,
+          actor_email: entry.actor_email,
+          actor_role: entry.actor_role,
+          action: entry.action,
+          target_id: entry.target_id,
+          details: entry.details,
+        });
+      }
+    } catch {}
+  },
 };
 
 export function clearAllBrowserData(reload = true) {
@@ -431,6 +649,8 @@ export function clearAllBrowserData(reload = true) {
       'cm_plan_days',
       'cm_shifts',
       'cm_sync_queue',
+      'cm_invites',
+      'cm_audit_logs',
       'cm_biometric_creds',
       'cm_quick_pins',
       'cm_app_locked',
@@ -461,13 +681,13 @@ export interface ActiveSession {
 }
 
 export const adminSession = {
-  startAdminSession(): ActiveSession {
+  startAdminSession(email: string, userId = 'user_super_admin'): ActiveSession {
     const session: ActiveSession = {
-      userId: 'user_super_admin',
-      email: SUPER_ADMIN_EMAIL.toLowerCase(),
+      userId,
+      email: email.trim().toLowerCase(),
       role: 'admin',
       status: 'approved',
-      token: 'adm_' + Math.random().toString(36).slice(2) + Date.now().toString(36),
+      token: 'adm_' + bytesToHex(randomBytes(16)),
       authenticatedAt: Date.now(),
     };
     localStorage.setItem('cm_admin_session', JSON.stringify(session));
@@ -479,8 +699,12 @@ export const adminSession = {
     if (!raw) return null;
     try {
       const sess: ActiveSession = JSON.parse(raw);
-      if (sess.role !== 'admin' || sess.email !== SUPER_ADMIN_EMAIL.toLowerCase()) return null;
-      if (Date.now() - sess.authenticatedAt > 86400000) {
+      if (sess.role !== 'admin' || !sess.email || !sess.token) return null;
+      if (!isCloudEnabled()) {
+        const v = localAdminVault.get();
+        if (!v || v.email !== sess.email.toLowerCase()) return null;
+      }
+      if (Date.now() - sess.authenticatedAt > 12 * 3600 * 1000) {
         adminSession.endAdminSession();
         return null;
       }
@@ -736,13 +960,14 @@ export const biometricAuth = {
     }
   },
 
-  // 4-6 Digit Device PIN Lock fallback
+  // 4-6 Digit Device PIN Lock (Salted PBKDF2 + Brute-Force Rate Limit)
   async setPin(userId: string, pin: string): Promise<boolean> {
     if (!/^\d{4,6}$/.test(pin)) return false;
-    const hash = await hashPassword(userId + ':' + pin);
+    const hash = await hashPasswordSalted(userId + ':' + pin);
     const map = JSON.parse(localStorage.getItem(PIN_STORAGE_KEY) || '{}');
     map[userId] = hash;
     localStorage.setItem(PIN_STORAGE_KEY, JSON.stringify(map));
+    rateLimiter.reset('pin:' + userId);
     return true;
   },
 
@@ -764,10 +989,18 @@ export const biometricAuth = {
   async verifyPin(userId: string, pin: string): Promise<boolean> {
     try {
       if (!/^\d{4,6}$/.test(pin)) return false;
+      const rl = rateLimiter.check('pin:' + userId);
+      if (!rl.allowed) return false;
       const map = JSON.parse(localStorage.getItem(PIN_STORAGE_KEY) || '{}');
       if (!map[userId]) return false;
-      const hash = await hashPassword(userId + ':' + pin);
-      return hash === map[userId];
+      const ok = await verifyPasswordHash(userId + ':' + pin, map[userId]);
+      if (ok) {
+        rateLimiter.reset('pin:' + userId);
+        return true;
+      }
+      const fail = rateLimiter.recordFailure('pin:' + userId, 5, 5 * 60 * 1000);
+      if (fail.locked) auditLog.log('security_pin_lockout', userId, { waitSeconds: fail.waitSeconds });
+      return false;
     } catch { return false; }
   },
 
@@ -873,6 +1106,7 @@ export const cloudSync = {
   },
 
   async pushUser(user: UserAccount) {
+    // NEVER store or upload password hashes to Postgres tables (Supabase Auth handles credentials server-side)
     const row = {
       id: user.id,
       email: user.email.toLowerCase(),
@@ -880,7 +1114,6 @@ export const cloudSync = {
       name: user.name,
       phone: user.phone || '',
       business_name: user.business_name || '',
-      password_hash: user.password_hash || '',
       role: user.role,
       status: user.status,
       workspace_id: user.workspace_id,
@@ -1026,8 +1259,9 @@ export const cloudSync = {
         const localUsers = userManager.getUsers();
         const mergedMap = new Map<string, UserAccount>(localUsers.map(u => [u.id, u]));
         uRes.data.forEach((ru: any) => {
-          if (ru.role !== 'admin' && (ru.email || '').toLowerCase() !== SUPER_ADMIN_EMAIL.toLowerCase()) {
-            mergedMap.set(ru.id, ru as UserAccount);
+          if (ru.role !== 'admin') {
+            const prev = mergedMap.get(ru.id);
+            mergedMap.set(ru.id, { ...(prev || {}), ...ru } as UserAccount);
           }
         });
         localStorage.setItem(LS_KEYS.USERS_DIRECTORY, JSON.stringify(Array.from(mergedMap.values())));
@@ -1193,6 +1427,173 @@ export const cloudSync = {
   },
 };
 
+export const inviteManager = {
+  getInvites(wsId?: string): OfficerInvite[] {
+    try {
+      const all: OfficerInvite[] = JSON.parse(localStorage.getItem(LS_KEYS.INVITES) || '[]');
+      return wsId ? all.filter(i => i.workspace_id === wsId) : all;
+    } catch { return []; }
+  },
+
+  async createInvite(
+    owner: UserAccount,
+    ws: Workspace,
+    officerName: string,
+    staffCode: string,
+    passcode: string,
+    permissions: StaffPermissions
+  ): Promise<{ success: boolean; invite?: OfficerInvite; shareUrl?: string; error?: string }> {
+    const cleanCode = (staffCode || '').trim().toUpperCase();
+    const cleanPass = (passcode || '').trim();
+    if (!officerName.trim() || !cleanCode || cleanPass.length < 4) {
+      return { success: false, error: 'Officer Name, Officer ID, and a 4+ char Invite Passcode are required.' };
+    }
+    const existingStaff = userManager.getWorkspaceStaff(ws.id);
+    if (existingStaff.some(x => (x.staff_code || '').toUpperCase() === cleanCode)) {
+      return { success: false, error: `Officer ID ${cleanCode} already exists.` };
+    }
+
+    const inviteHash = await hashPassword(cleanPass);
+    const invite: OfficerInvite = {
+      id: 'inv_' + bytesToHex(randomBytes(8)),
+      workspace_id: ws.id,
+      business_name: ws.name,
+      staff_code: cleanCode,
+      officer_name: officerName.trim(),
+      invite_hash: inviteHash,
+      permissions: { ...permissions, can_delete: false },
+      created_by: owner.id,
+      used_at: null,
+      expires_at: new Date(Date.now() + 7 * 86400000).toISOString(),
+    };
+
+    const all = inviteManager.getInvites();
+    all.push(invite);
+    localStorage.setItem(LS_KEYS.INVITES, JSON.stringify(all));
+
+    const client = getSupabase();
+    if (client) {
+      try {
+        await client.from('cm_invites').insert({
+          id: invite.id,
+          workspace_id: invite.workspace_id,
+          business_name: invite.business_name,
+          staff_code: invite.staff_code,
+          officer_name: invite.officer_name,
+          invite_hash: invite.invite_hash,
+          permissions: invite.permissions,
+          created_by: owner.id,
+          expires_at: invite.expires_at,
+        });
+      } catch (e) { console.warn('Invite push skipped:', e); }
+    }
+
+    auditLog.log('create_officer_invite', invite.id, { staff_code: cleanCode, officer_name: officerName.trim() }, ws.id);
+
+    // Zero customer/loan PII in URL — only non-sensitive invite reference & encrypted metadata when HTTPS available
+    const base = location.origin + location.pathname.replace(/[^/]*$/, 'officer.html');
+    let url = `${base}?invite=${encodeURIComponent(invite.id)}&id=${encodeURIComponent(cleanCode)}&biz=${encodeURIComponent(ws.name)}`;
+    try {
+      const sealed = await encryptAES(JSON.stringify({ inv: invite, ws: { id: ws.id, name: ws.name, daily_on: ws.daily_on, weekly_on: ws.weekly_on, owner_id: ws.owner_id, owner_email: ws.owner_email, currency: ws.currency, created_at: ws.created_at, cloud_sync: ws.cloud_sync } }), cleanPass);
+      url += `&sec=${encodeURIComponent(sealed)}`;
+    } catch { /* fallback to server invite lookup */ }
+    return { success: true, invite, shareUrl: url };
+  },
+
+  async claimInvite(
+    inviteId: string,
+    passcode: string,
+    email: string,
+    password: string,
+    officerName: string,
+    phone = '',
+    sealedToken = ''
+  ): Promise<{ success: boolean; user?: UserAccount; error?: string }> {
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanPass = passcode.trim();
+    if (!cleanEmail || password.length < 8 || !cleanPass) {
+      return { success: false, error: 'Valid email, password (min 8 chars), and invite code are required.' };
+    }
+
+    const client = getSupabase();
+    if (client) {
+      // Server-verified signup + atomic invite claim RPC
+      const invHash = await hashPassword(cleanPass);
+      const { data: signData, error: signErr } = await client.auth.signUp({ email: cleanEmail, password });
+      if (signErr && !signErr.message.toLowerCase().includes('already')) {
+        return { success: false, error: signErr.message };
+      }
+      if (!signData?.session) {
+        const { error: inErr } = await client.auth.signInWithPassword({ email: cleanEmail, password });
+        if (inErr) return { success: false, error: inErr.message || 'Check your email confirmation or password.' };
+      }
+      const { data: rpcRes, error: rpcErr } = await client.rpc('claim_officer_invite', {
+        p_invite_id: inviteId,
+        p_invite_hash: invHash,
+        p_name: officerName.trim(),
+        p_phone: phone.trim(),
+      });
+      if (rpcErr || !rpcRes?.ok) {
+        return { success: false, error: rpcErr?.message || rpcRes?.error || 'Could not claim officer invite.' };
+      }
+      await cloudSync.pullDirectory();
+      const { data: uData } = await client.auth.getUser();
+      const uidAuth = uData?.user?.id || '';
+      const profRes = await client.from('cm_users').select('*').eq('id', uidAuth).single();
+      const user = profRes.data as UserAccount;
+      if (user) {
+        authSession.startSession(user);
+        await cloudSync.pullWorkspaceData(user.workspace_id || '');
+        auditLog.log('claim_officer_invite', inviteId, { staff_code: user.staff_code }, user.workspace_id);
+        return { success: true, user };
+      }
+    }
+
+    // Local / encrypted invite fallback
+    let inv = inviteManager.getInvites().find(i => i.id === inviteId);
+    if (!inv && sealedToken) {
+      const dec = await decryptAES(sealedToken, cleanPass);
+      if (dec) {
+        try {
+          const parsed = JSON.parse(dec);
+          if (parsed?.inv) inv = parsed.inv;
+          if (parsed?.ws) db.saveWorkspace(parsed.ws);
+        } catch {}
+      }
+    }
+    if (!inv) return { success: false, error: 'Invalid or missing invite code.' };
+    if (inv.used_at) return { success: false, error: 'This invite has already been used.' };
+    if (new Date(inv.expires_at).getTime() < Date.now()) return { success: false, error: 'This invite has expired.' };
+    const invHash = await hashPassword(cleanPass);
+    if (invHash !== inv.invite_hash) return { success: false, error: 'Incorrect Invite Passcode.' };
+
+    const passHash = await hashPasswordSalted(password);
+    const collector: UserAccount = {
+      id: uid(),
+      email: cleanEmail,
+      staff_code: inv.staff_code,
+      name: officerName.trim() || inv.officer_name,
+      phone: phone.trim(),
+      business_name: inv.business_name,
+      password_hash: passHash,
+      role: 'collector',
+      status: 'approved',
+      workspace_id: inv.workspace_id,
+      permissions: { ...inv.permissions, can_delete: false },
+      created_at: new Date().toISOString(),
+      approved_by: inv.created_by,
+      approved_at: new Date().toISOString(),
+      email_verified: true,
+    };
+    const saved = userManager.saveUser(collector);
+    const listAll = inviteManager.getInvites().map(i => (i.id === inv!.id ? { ...i, used_at: new Date().toISOString() } : i));
+    localStorage.setItem(LS_KEYS.INVITES, JSON.stringify(listAll));
+    authSession.startSession(saved);
+    auditLog.log('claim_officer_invite', inv.id, { staff_code: saved.staff_code }, saved.workspace_id);
+    return { success: true, user: saved };
+  },
+};
+
 // -------------------------------------------------------------
 // User Management & Permissions Engine
 // -------------------------------------------------------------
@@ -1219,7 +1620,7 @@ export const userManager = {
     if (!raw) return [];
     try {
       const list: UserAccount[] = JSON.parse(raw);
-      return list.filter(u => u.role !== 'admin' && u.email.toLowerCase() !== SUPER_ADMIN_EMAIL.toLowerCase());
+      return list.filter(u => u.role !== 'admin');
     } catch { return []; }
   },
 
@@ -1228,7 +1629,7 @@ export const userManager = {
   },
 
   saveUser(u: UserAccount): UserAccount {
-    if (u.role === 'admin' || u.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()) return u;
+    if (u.role === 'admin') return u;
     const list = userManager.getUsers();
     const idx = list.findIndex(x => x.id === u.id || x.email.toLowerCase() === u.email.toLowerCase());
     if (idx >= 0) {
@@ -1255,11 +1656,8 @@ export const userManager = {
     customStaffCode?: string
   ): Promise<{ success: boolean; user?: UserAccount; error?: string }> {
     const cleanEmail = email.trim().toLowerCase();
-    if (!name.trim() || !cleanEmail || password.length < 6) {
-      return { success: false, error: 'Name, valid email, and password (min 6 chars) are required.' };
-    }
-    if (cleanEmail === SUPER_ADMIN_EMAIL.toLowerCase()) {
-      return { success: false, error: 'Please use a valid staff email address.' };
+    if (!name.trim() || !cleanEmail || password.length < 8) {
+      return { success: false, error: 'Name, valid email, and password (min 8 chars) are required.' };
     }
     const existing = userManager.getUsers().find(x => x.email.toLowerCase() === cleanEmail);
     if (existing) {
@@ -1273,7 +1671,7 @@ export const userManager = {
       return { success: false, error: `Officer ID ${staffCode} already exists in this workspace.` };
     }
 
-    const passHash = await hashPassword(password);
+    const passHash = await hashPasswordSalted(password);
     const collector: UserAccount = {
       id: uid(),
       email: cleanEmail,
@@ -1292,6 +1690,7 @@ export const userManager = {
       email_verified: true,
     };
     const saved = userManager.saveUser(collector);
+    auditLog.log('create_staff_collector', saved.id, { staff_code: staffCode, email: cleanEmail }, ws.id);
     return { success: true, user: saved };
   },
 
@@ -1340,6 +1739,7 @@ export const userManager = {
     const list = userManager.getUsers().filter(x => x.id !== userId);
     localStorage.setItem(LS_KEYS.USERS_DIRECTORY, JSON.stringify(list));
     cloudSync.deleteUser(userId);
+    auditLog.log('delete_user', userId, { email: target?.email, role: target?.role }, target?.workspace_id);
     if (target && target.role === 'owner') {
       db.getWorkspaces()
         .filter(w => w.owner_id === target.id || w.owner_email?.toLowerCase() === target.email.toLowerCase())
@@ -1350,11 +1750,48 @@ export const userManager = {
 
   async registerNewUser(email: string, name: string, phone = '', business_name = '', password = ''): Promise<UserAccount> {
     const cleanEmail = email.trim().toLowerCase();
+    const client = getSupabase();
+    if (client && password) {
+      const { data, error } = await client.auth.signUp({ email: cleanEmail, password });
+      if (error) throw new Error(error.message);
+      const authId = data.user?.id || uid();
+      const user: UserAccount = {
+        id: authId,
+        email: cleanEmail,
+        name: name.trim() || cleanEmail.split('@')[0],
+        phone: phone.trim(),
+        business_name: business_name.trim() || 'My Collection Business',
+        role: 'owner',
+        status: 'pending',
+        workspace_id: null,
+        permissions: DEFAULT_OWNER_PERMISSIONS,
+        created_at: new Date().toISOString(),
+        email_verified: false,
+      };
+      await client.from('cm_users').upsert({
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        phone: user.phone || '',
+        business_name: user.business_name || '',
+        role: 'owner',
+        status: 'pending',
+        workspace_id: null,
+        permissions: DEFAULT_OWNER_PERMISSIONS,
+        created_at: user.created_at,
+      });
+      const list = userManager.getUsers();
+      list.push(user);
+      localStorage.setItem(LS_KEYS.USERS_DIRECTORY, JSON.stringify(list));
+      auditLog.log('register_owner', user.id, { email: cleanEmail });
+      return user;
+    }
+
     await cloudSync.pullDirectory();
     const existing = userManager.getUsers().find(x => x.email.toLowerCase() === cleanEmail);
     if (existing) return existing;
 
-    const passHash = password ? await hashPassword(password) : '';
+    const passHash = password ? await hashPasswordSalted(password) : '';
 
     const user: UserAccount = {
       id: uid(),
@@ -1370,18 +1807,74 @@ export const userManager = {
       created_at: new Date().toISOString(),
       email_verified: false,
     };
+    auditLog.log('register_owner_local', user.id, { email: cleanEmail });
     return userManager.saveUser(user);
   },
 
-  async verifyCredentials(email: string, pass: string): Promise<{ success: boolean; error?: string; user?: UserAccount; pending?: boolean; rejected?: boolean }> {
-    const cleanEmail = email.trim().toLowerCase();
+  async verifyCredentials(emailOrCode: string, pass: string): Promise<{ success: boolean; error?: string; user?: UserAccount; pending?: boolean; rejected?: boolean }> {
+    const cleanId = emailOrCode.trim().toLowerCase();
+    const rlScope = 'login:' + cleanId;
+    const rl = rateLimiter.check(rlScope);
+    if (!rl.allowed) {
+      return { success: false, error: `Too many failed login attempts. Try again in ${rl.waitSeconds}s.` };
+    }
 
-    if (cleanEmail === SUPER_ADMIN_EMAIL.toLowerCase()) {
-      const ok = await verifyAdminPassword(pass);
-      if (ok) {
+    const findLocal = () =>
+      userManager.getUsers().find(
+        u => u.email.toLowerCase() === cleanId || (u.staff_code || '').toLowerCase() === cleanId
+      );
+
+    // 1. Server-Verified Supabase Auth JWT path (when Supabase cloud is active)
+    const client = getSupabase();
+    if (client) {
+      const localMatch = findLocal();
+      const loginEmail = cleanId.includes('@') ? cleanId : (localMatch?.email || '');
+      if (loginEmail) {
+        const authRes = await withTimeout(client.auth.signInWithPassword({ email: loginEmail, password: pass }), 4000);
+        if (authRes && !authRes.error && authRes.data?.user) {
+          const profRes = await withTimeout(client.from('cm_users').select('*').eq('id', authRes.data.user.id).single(), 3500);
+          const remoteUser = profRes?.data as UserAccount | undefined;
+          if (remoteUser) {
+            rateLimiter.reset(rlScope);
+            if (remoteUser.role === 'admin' && remoteUser.status === 'approved') {
+              adminSession.startAdminSession(remoteUser.email, remoteUser.id);
+              auditLog.log('admin_login', remoteUser.id, { email: remoteUser.email });
+              return { success: true, user: remoteUser };
+            }
+            if (remoteUser.status === 'pending') {
+              return { success: false, error: 'Your workspace activation is currently pending verification.', pending: true, user: remoteUser };
+            }
+            if (remoteUser.status === 'rejected') {
+              return { success: false, error: 'Your workspace access has been suspended. Please contact your Business Admin.', rejected: true, user: remoteUser };
+            }
+            userManager.saveUser(remoteUser);
+            authSession.startSession(remoteUser);
+            await cloudSync.pullDirectory();
+            if (remoteUser.workspace_id) void cloudSync.pullWorkspaceData(remoteUser.workspace_id);
+            auditLog.log('login_success', remoteUser.id, { role: remoteUser.role, method: 'jwt' }, remoteUser.workspace_id);
+            return { success: true, user: remoteUser };
+          }
+        } else if (authRes?.error && !localMatch?.password_hash) {
+          const fail = rateLimiter.recordFailure(rlScope);
+          auditLog.log('login_failed', cleanId, { remaining: fail.remaining });
+          return {
+            success: false,
+            error: fail.locked
+              ? `Account temporarily locked for 5 minutes due to multiple failed attempts.`
+              : `Invalid credentials. (${fail.remaining} attempts left before lockout)`,
+          };
+        }
+      }
+    }
+
+    // 2. Local Offline / Salted PBKDF2 fallback
+    if (!isCloudEnabled()) {
+      const admOk = await localAdminVault.verify(cleanId, pass);
+      if (admOk) {
+        rateLimiter.reset(rlScope);
         const admin: UserAccount = {
-          id: 'user_super_admin',
-          email: SUPER_ADMIN_EMAIL,
+          id: 'user_local_admin',
+          email: cleanId,
           name: 'Platform Admin',
           role: 'admin',
           status: 'approved',
@@ -1389,34 +1882,42 @@ export const userManager = {
           created_at: new Date().toISOString(),
           email_verified: true,
         };
-        adminSession.startAdminSession();
+        adminSession.startAdminSession(cleanId, admin.id);
         return { success: true, user: admin };
       }
-      return { success: false, error: 'Invalid email or password. Please verify your credentials.' };
     }
 
-    // Check local directory first for instant 0ms mobile login; only query cloud if missing or pending
-    const findUser = () =>
-      userManager.getUsers().find(
-        u => u.email.toLowerCase() === cleanEmail || (u.staff_code || '').toLowerCase() === cleanEmail
-      );
-
-    let user = findUser();
+    let user = findLocal();
     if (!user || user.status === 'pending') {
       await cloudSync.pullDirectory();
-      user = findUser();
+      user = findLocal();
     }
 
     if (!user) {
-      return { success: false, error: 'No account found on this device or cloud. Request access or sync from your primary device.' };
+      const fail = rateLimiter.recordFailure(rlScope);
+      return {
+        success: false,
+        error: fail.locked
+          ? 'Too many failed attempts. Locked for 5 minutes.'
+          : 'No account found on this device or cloud. Request access or use your Officer Invite Link.',
+      };
     }
 
     if (user.password_hash) {
-      const inputHash = await hashPassword(pass);
-      if (inputHash !== user.password_hash) {
-        return { success: false, error: 'Invalid email or password. Please verify your credentials.' };
+      const ok = await verifyPasswordHash(pass, user.password_hash);
+      if (!ok) {
+        const fail = rateLimiter.recordFailure(rlScope);
+        auditLog.log('login_failed', user.id, { email: user.email, remaining: fail.remaining }, user.workspace_id);
+        return {
+          success: false,
+          error: fail.locked
+            ? 'Locked for 5 minutes after 5 failed attempts.'
+            : `Invalid email or password. (${fail.remaining} attempts remaining)`,
+        };
       }
     }
+
+    rateLimiter.reset(rlScope);
 
     if (user.status === 'pending') {
       return { success: false, error: 'Your workspace activation is currently pending verification.', pending: true, user };
@@ -1426,23 +1927,50 @@ export const userManager = {
       return { success: false, error: 'Your workspace access has been suspended. Please contact your Business Admin or support.', rejected: true, user };
     }
 
-    // Approved! Start session & refresh workspace data non-blocking in background
     authSession.startSession(user);
     if (user.workspace_id) {
       void cloudSync.pullWorkspaceData(user.workspace_id);
     }
+    auditLog.log('login_success', user.id, { role: user.role, method: 'local' }, user.workspace_id);
     return { success: true, user };
   },
 
-  async authenticateSuperAdmin(email: string, pass: string): Promise<boolean> {
-    if (email.trim().toLowerCase() !== SUPER_ADMIN_EMAIL.toLowerCase()) return false;
-    const ok = await verifyAdminPassword(pass);
-    if (ok) {
-      adminSession.startAdminSession();
-      await cloudSync.pullDirectory();
-      return true;
+  async authenticateSuperAdmin(email: string, pass: string): Promise<{ ok: boolean; error?: string }> {
+    const cleanEmail = email.trim().toLowerCase();
+    const rl = rateLimiter.check('admin_login');
+    if (!rl.allowed) {
+      return { ok: false, error: `Admin console locked for ${rl.waitSeconds}s due to repeated failures.` };
     }
-    return false;
+
+    const client = getSupabase();
+    if (client) {
+      const { data, error } = await client.auth.signInWithPassword({ email: cleanEmail, password: pass });
+      if (error || !data.user) {
+        const fail = rateLimiter.recordFailure('admin_login');
+        auditLog.log('admin_login_failed', cleanEmail, { remaining: fail.remaining });
+        return { ok: false, error: fail.locked ? 'Locked for 5 minutes.' : `Invalid administrator credentials (${fail.remaining} left).` };
+      }
+      const { data: prof } = await client.from('cm_users').select('*').eq('id', data.user.id).single();
+      if (!prof || prof.role !== 'admin' || prof.status !== 'approved') {
+        await client.auth.signOut();
+        return { ok: false, error: 'This account does not have platform administrator privileges.' };
+      }
+      rateLimiter.reset('admin_login');
+      adminSession.startAdminSession(cleanEmail, data.user.id);
+      await cloudSync.pullDirectory();
+      auditLog.log('admin_login_success', data.user.id, { email: cleanEmail });
+      return { ok: true };
+    }
+
+    const ok = await localAdminVault.verify(cleanEmail, pass);
+    if (ok) {
+      rateLimiter.reset('admin_login');
+      adminSession.startAdminSession(cleanEmail, 'user_local_admin');
+      auditLog.log('admin_login_local', 'user_local_admin', { email: cleanEmail });
+      return { ok: true };
+    }
+    const fail = rateLimiter.recordFailure('admin_login');
+    return { ok: false, error: fail.locked ? 'Locked for 5 minutes.' : `Invalid credentials (${fail.remaining} attempts left).` };
   },
 };
 
@@ -2543,8 +3071,8 @@ export function showAppLockOverlay(user: UserAccount) {
 
       ${hasPin ? `
         <div class="form-field" style="text-align: left; margin-bottom: 12px;">
-          <label for="lock-pin-input">Or Enter 4-Digit Quick PIN</label>
-          <input id="lock-pin-input" type="password" inputmode="numeric" maxlength="4" placeholder="••••" style="text-align: center; font-size: 22px; letter-spacing: 8px; font-weight: 800;">
+          <label for="lock-pin-input">Or Enter 4–6 Digit Quick PIN</label>
+          <input id="lock-pin-input" type="password" inputmode="numeric" maxlength="6" placeholder="••••" style="text-align: center; font-size: 22px; letter-spacing: 8px; font-weight: 800;">
         </div>
         <button class="btn btn-secondary btn-block" id="btn-unlock-pin" type="button" style="margin-bottom: 10px;">
           Unlock with PIN
@@ -2563,7 +3091,7 @@ export function showAppLockOverlay(user: UserAccount) {
     if (res.success) {
       biometricAuth.unlockApp();
       overlay.remove();
-      toast('Unlocked with Biometrics', 'success');
+      toast('Unlocked with Face ID / Device Lock', 'success');
     } else if (res.error) {
       toast(res.error, 'error');
     }
@@ -2571,25 +3099,43 @@ export function showAppLockOverlay(user: UserAccount) {
 
   document.getElementById('btn-unlock-bio')?.addEventListener('click', triggerBio);
 
-  const checkPin = async () => {
+  const checkPin = async (silentOnIncomplete = false) => {
+    const rl = rateLimiter.check('pin:' + user.id);
+    if (!rl.allowed) {
+      toast(`PIN locked for ${rl.waitSeconds}s due to repeated wrong attempts. Use Face ID or Sign Out.`, 'error');
+      return;
+    }
     const pin = (document.getElementById('lock-pin-input') as HTMLInputElement)?.value.trim() || '';
     if (await biometricAuth.verifyPin(user.id, pin)) {
       biometricAuth.unlockApp();
       overlay.remove();
       toast('Workspace unlocked', 'success');
-    } else {
-      toast('Incorrect 4-digit PIN', 'error');
+    } else if (!silentOnIncomplete) {
+      const rlAfter = rateLimiter.check('pin:' + user.id);
+      if (!rlAfter.allowed) {
+        toast(`Too many failed PIN attempts. Locked for ${rlAfter.waitSeconds}s.`, 'error');
+      } else {
+        toast(`Incorrect 4–6 digit PIN (${5 - rlAfter.attempts} left)`, 'error');
+      }
     }
   };
 
-  document.getElementById('btn-unlock-pin')?.addEventListener('click', checkPin);
+  document.getElementById('btn-unlock-pin')?.addEventListener('click', () => checkPin(false));
   document.getElementById('lock-pin-input')?.addEventListener('input', (e) => {
-    if (((e.target as HTMLInputElement).value || '').length === 4) checkPin();
+    const val = ((e.target as HTMLInputElement).value || '').trim();
+    if (val.length >= 4) void checkPin(true);
+  });
+  document.getElementById('lock-pin-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      void checkPin(false);
+    }
   });
   document.getElementById('btn-lock-signout')?.addEventListener('click', () => {
     biometricAuth.unlockApp();
+    const wasOfficer = user.role === 'collector';
     authSession.endSession();
-    location.href = 'index.html';
+    location.href = wasOfficer ? 'officer.html' : 'index.html';
   });
 }
 
@@ -2706,7 +3252,8 @@ export async function pay(
   pay_type: PaymentType = 'installment',
   notes = ''
 ): Promise<void> {
-  db.addPayment(loan_id, amount, on, notes, pay_mode, pay_type);
+  const saved = db.addPayment(loan_id, amount, on, notes, pay_mode, pay_type);
+  auditLog.log('collect_payment', saved.id, { loan_id, amount, pay_mode, pay_type });
 
   // Attribute collection to active shift & update GPS distance waypoint if available
   let stopCoords: { lat: number; lng: number } | null = null;
@@ -2728,6 +3275,7 @@ export async function undo(loan_id: string, on: string = today()): Promise<void>
   const removed = db.undoLastPayment(loan_id, on);
   if (removed) {
     shiftManager.reversePaymentFromActiveShift(removed.amount, removed.pay_mode || 'cash', on, removed.by_user);
+    auditLog.log('undo_payment', removed.id, { loan_id, amount: removed.amount, pay_mode: removed.pay_mode });
   }
   void cloudSync.flushQueue();
 }

@@ -1,6 +1,7 @@
 import {
   db,
   userManager,
+  inviteManager,
   authSession,
   biometricAuth,
   pwaManager,
@@ -10,7 +11,6 @@ import {
   toggleTheme,
   toast,
   esc,
-  SUPER_ADMIN_EMAIL,
 } from './core';
 
 initTheme();
@@ -19,6 +19,8 @@ pwaManager.init();
 const params = new URLSearchParams(location.search);
 const preOfficerId = (params.get('id') || '').trim();
 const preBiz = (params.get('biz') || '').trim();
+const inviteParam = (params.get('invite') || '').trim();
+const sealedParam = (params.get('sec') || '').trim();
 const syncTokenParam = params.get('sync');
 
 if (syncTokenParam) {
@@ -75,12 +77,44 @@ function renderOfficerPortal() {
       <div class="saas-auth-card" style="border-top: 4px solid var(--success);">
         <div class="saas-auth-header" style="text-align: left; margin-bottom: 16px;">
           <span class="role-badge collector" style="margin-bottom: 8px;">📍 GPS Shift & Collection Officer</span>
-          <h2 class="saas-auth-title" style="font-size: 20px;">Collection Officer Sign In</h2>
+          <h2 class="saas-auth-title" style="font-size: 20px;">${inviteParam ? 'Activate Officer Account' : 'Collection Officer Sign In'}</h2>
           <p class="saas-auth-subtitle">
-            Sign in with the <b>Officer ID</b> or email issued by your Business Admin to start today's route, track KM & collect payments.
+            ${inviteParam
+              ? `Enter the <b>Invite Passcode</b> given by your Business Admin (${esc(preBiz || 'Workspace')}) and set your private password.`
+              : `Sign in with the <b>Officer ID</b> or email issued by your Business Admin to start today's route, track KM & collect payments.`}
           </p>
         </div>
 
+        ${inviteParam ? `
+          <form id="officer-invite-form" onsubmit="return false;">
+            <div class="form-field">
+              <label for="inv-code">Invite Passcode (from Business Admin) *</label>
+              <input id="inv-code" type="text" placeholder="e.g. A1B2C3" required autofocus>
+            </div>
+            <div class="form-field">
+              <label for="inv-name">Your Full Name *</label>
+              <input id="inv-name" type="text" placeholder="e.g. Suresh Field" required>
+            </div>
+            <div class="form-field">
+              <label for="inv-phone">Mobile Phone *</label>
+              <input id="inv-phone" type="tel" placeholder="10-digit mobile" required>
+            </div>
+            <div class="form-field">
+              <label for="inv-email">Your Officer Login Email *</label>
+              <input id="inv-email" type="email" placeholder="officer@company.com" required autocomplete="email">
+            </div>
+            <div class="form-field">
+              <label for="inv-pass">Create Private Password (min 8 chars) *</label>
+              <input id="inv-pass" type="password" placeholder="Minimum 8 characters" required autocomplete="new-password">
+            </div>
+            <button class="btn btn-primary btn-block" id="btn-claim-invite" type="button" style="background: var(--success); border-color: var(--success); font-size: 15px; padding: 12px;">
+              🔐 Activate Officer ID & Start Shift
+            </button>
+            <div style="text-align:center; margin-top:10px;">
+              <a href="officer.html${preOfficerId ? `?id=${encodeURIComponent(preOfficerId)}` : ''}" style="font-size:12px; color:var(--accent); font-weight:600;">Already activated? Sign in with password →</a>
+            </div>
+          </form>
+        ` : `
         <form id="officer-signin-form" onsubmit="return false;">
           <div class="form-field">
             <label for="off-id">Officer ID or Email *</label>
@@ -112,6 +146,7 @@ function renderOfficerPortal() {
             <span>${officerBio ? `Sign In with Face ID / Fingerprint (${esc(officerBio.email)})` : 'Sign In with Face ID / Fingerprint'}</span>
           </button>
         </form>
+        `}
 
         <div style="margin-top: 18px; padding-top: 14px; border-top: 1px dashed var(--card-border); display:flex; flex-direction:column; gap:8px; font-size: 12px;">
           <button class="btn btn-outline btn-block" id="btn-off-install" type="button" style="display:${pwaManager.canInstall() ? 'flex' : 'none'}; justify-content:center; border-color:var(--success); color:var(--success);">
@@ -143,7 +178,7 @@ function renderOfficerPortal() {
 
   const enterOfficerApp = (user: ReturnType<typeof userManager.getCurrentUser>) => {
     if (!user) return;
-    if (user.role === 'admin' && user.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()) {
+    if (user.role === 'admin') {
       location.href = 'admin.html';
       return;
     }
@@ -206,6 +241,24 @@ function renderOfficerPortal() {
     }
     enterOfficerApp(user);
   };
+
+  document.getElementById('btn-claim-invite')?.addEventListener('click', async () => {
+    const passcode = (document.getElementById('inv-code') as HTMLInputElement).value.trim();
+    const name = (document.getElementById('inv-name') as HTMLInputElement).value.trim();
+    const phone = (document.getElementById('inv-phone') as HTMLInputElement).value.trim();
+    const email = (document.getElementById('inv-email') as HTMLInputElement).value.trim().toLowerCase();
+    const pass = (document.getElementById('inv-pass') as HTMLInputElement).value;
+
+    const btn = document.getElementById('btn-claim-invite') as HTMLButtonElement | null;
+    if (btn) { btn.disabled = true; btn.textContent = 'Activating...'; }
+    const res = await inviteManager.claimInvite(inviteParam, passcode, email, pass, name, phone, sealedParam);
+    if (!res.success || !res.user) {
+      if (btn) { btn.disabled = false; btn.textContent = '🔐 Activate Officer ID & Start Shift'; }
+      toast(res.error || 'Could not claim officer invite.', 'error');
+      return;
+    }
+    enterOfficerApp(res.user);
+  });
 
   document.getElementById('btn-off-signin')?.addEventListener('click', handleOfficerSignIn);
   document.getElementById('off-pass')?.addEventListener('keydown', e => {

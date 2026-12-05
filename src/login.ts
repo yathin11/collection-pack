@@ -10,7 +10,6 @@ import {
   toggleTheme,
   toast,
   esc,
-  SUPER_ADMIN_EMAIL,
   clearAllBrowserData,
 } from './core';
 
@@ -492,7 +491,7 @@ export const renderAuthPage = () => {
       return;
     }
     const user = res.user;
-    if (user.role === 'admin' && user.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()) {
+    if (user.role === 'admin') {
       location.href = 'admin.html';
       return;
     }
@@ -550,7 +549,7 @@ export const renderAuthPage = () => {
     biometricAuth.markSessionUnlocked();
 
     // Silent routing if authorized platform operator signed in
-    if (user.role === 'admin' && user.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()) {
+    if (user.role === 'admin') {
       location.href = 'admin.html';
       return;
     }
@@ -609,13 +608,8 @@ export const renderAuthPage = () => {
     const email = (document.getElementById('su-email') as HTMLInputElement).value.trim().toLowerCase();
     const pass = (document.getElementById('su-pass') as HTMLInputElement).value;
 
-    if (!name || !biz || !phone || !email || pass.length < 6) {
-      toast('Please fill all fields: Name, Business Name, Phone, Email, and Password (min 6 chars)', 'error');
-      return;
-    }
-
-    if (email === SUPER_ADMIN_EMAIL.toLowerCase()) {
-      toast('Unable to register this email address. Please use another business email.', 'error');
+    if (!name || !biz || !phone || !email || pass.length < 8) {
+      toast('Please fill all fields: Name, Business Name, Phone, Email, and strong Password (min 8 chars)', 'error');
       return;
     }
 
@@ -625,8 +619,12 @@ export const renderAuthPage = () => {
       return;
     }
 
-    // Save with strictly pending status and cryptographic password hash
-    await userManager.registerNewUser(email, name, phone, biz, pass);
+    try {
+      await userManager.registerNewUser(email, name, phone, biz, pass);
+    } catch (err: any) {
+      toast(err?.message || 'Registration failed. Please verify your email and password.', 'error');
+      return;
+    }
 
     toast('Workspace request submitted! Activation pending.', 'info');
     setTimeout(() => {

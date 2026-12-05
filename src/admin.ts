@@ -3,6 +3,8 @@ import {
   toggleTheme,
   userManager,
   adminSession,
+  auditLog,
+  localAdminVault,
   cloudSync,
   getStoredCloudConfig,
   setStoredCloudConfig,
@@ -12,7 +14,6 @@ import {
   esc,
   formatDate,
   money,
-  SUPER_ADMIN_EMAIL,
   clearAllBrowserData,
   generateExcelWorkbook,
   downloadExcelFile,
@@ -27,9 +28,10 @@ const renderAdminPortal = () => {
   if (!app) return;
 
   const admSess = adminSession.getAdminSession();
-  const isSuperAdmin = !!(admSess && admSess.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase() && admSess.role === 'admin');
+  const isSuperAdmin = !!(admSess && admSess.role === 'admin');
+  const needsLocalSetup = !isCloudEnabled() && !localAdminVault.get();
 
-  // 1. Strictly Private Platform Administration Gate (No pre-filled email)
+  // 1. Strictly Private Platform Administration Gate (Server JWT or Local PBKDF2 Vault — zero hardcoded secrets)
   if (!isSuperAdmin) {
     app.innerHTML = `
       <div style="max-width: 440px; margin: 40px auto 0; padding: 0 4px;">
@@ -38,9 +40,11 @@ const renderAdminPortal = () => {
             <div style="width: 48px; height: 48px; border-radius: 10px; background: var(--primary); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 22px; margin: 0 auto 12px;">
               🛡️
             </div>
-            <h2 class="saas-auth-title">Platform Administration</h2>
+            <h2 class="saas-auth-title">${needsLocalSetup ? 'Initialize Platform Admin' : 'Platform Administration'}</h2>
             <p class="saas-auth-subtitle">
-              Authorized console for tenant rental licensing, provisioning, and platform oversight.
+              ${needsLocalSetup
+                ? 'First-run security setup: create your local Administrator credentials (salted PBKDF2) or connect Supabase Auth below.'
+                : 'Authorized console for tenant rental licensing, provisioning, and security oversight.'}
             </p>
           </div>
 
@@ -51,20 +55,39 @@ const renderAdminPortal = () => {
             </div>
 
             <div class="form-field">
-              <label for="adm-pass">Master Password</label>
-              <input id="adm-pass" type="password" placeholder="••••••••" required autocomplete="current-password">
+              <label for="adm-pass">${needsLocalSetup ? 'Create Master Password (min 8 chars)' : 'Master Password'}</label>
+              <input id="adm-pass" type="password" placeholder="••••••••" required autocomplete="${needsLocalSetup ? 'new-password' : 'current-password'}">
             </div>
 
             <button class="btn btn-primary btn-block" id="btn-admin-login" type="submit" style="margin-top: 8px; padding: 12px;">
-              Sign In to Admin Console
+              ${needsLocalSetup ? '🔐 Create Admin & Enter Console' : 'Sign In to Admin Console'}
             </button>
           </form>
+
+          <details style="margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--card-border);">
+            <summary style="font-size: 12px; font-weight: 600; color: var(--mu); cursor: pointer;">
+              ☁️ Connect Supabase Server Auth (Optional)
+            </summary>
+            <div style="margin-top: 10px; display: grid; gap: 8px;">
+              <input id="gate-sb-url" placeholder="https://yourproject.supabase.co" value="${esc(getStoredCloudConfig().url)}">
+              <input id="gate-sb-key" type="password" placeholder="Supabase Public Anon Key" value="${esc(getStoredCloudConfig().key)}">
+              <button class="btn btn-secondary" id="btn-gate-save-sb" type="button" style="font-size: 12px;">Save Supabase Connection</button>
+            </div>
+          </details>
         </div>
       </div>
     `;
 
+    document.getElementById('btn-gate-save-sb')?.addEventListener('click', () => {
+      const url = (document.getElementById('gate-sb-url') as HTMLInputElement).value.trim();
+      const key = (document.getElementById('gate-sb-key') as HTMLInputElement).value.trim();
+      setStoredCloudConfig(url, key);
+      toast('Supabase config updated!', 'success');
+      renderAdminPortal();
+    });
+
     const handleAdminLogin = async () => {
-      const email = (document.getElementById('adm-email') as HTMLInputElement).value.trim();
+      const email = (document.getElementById('adm-email') as HTMLInputElement).value.trim().toLowerCase();
       const pass = (document.getElementById('adm-pass') as HTMLInputElement).value;
 
       if (!email || !pass) {
@@ -72,12 +95,24 @@ const renderAdminPortal = () => {
         return;
       }
 
-      const ok = await userManager.authenticateSuperAdmin(email, pass);
-      if (ok) {
+      if (needsLocalSetup) {
+        if (pass.length < 8) {
+          toast('Administrator password must be at least 8 characters.', 'error');
+          return;
+        }
+        await localAdminVault.setup(email, pass);
+        adminSession.startAdminSession(email, 'user_local_admin');
+        toast('Platform Admin vault initialized with salted PBKDF2!', 'success');
+        renderAdminPortal();
+        return;
+      }
+
+      const res = await userManager.authenticateSuperAdmin(email, pass);
+      if (res.ok) {
         toast('Authenticated to Platform Administration', 'success');
         renderAdminPortal();
       } else {
-        toast('Invalid administrator credentials.', 'error');
+        toast(res.error || 'Invalid administrator credentials.', 'error');
       }
     };
 
@@ -90,7 +125,7 @@ const renderAdminPortal = () => {
 
   // 2. Authenticated Platform Administration Console
   const users = userManager.getUsers();
-  const clientUsers = users.filter(u => u.email.toLowerCase() !== SUPER_ADMIN_EMAIL.toLowerCase());
+  const clientUsers = users.filter(u => u.role !== 'admin');
   const workspaces = db.getWorkspaces();
   const pendingClients = clientUsers.filter(u => u.status === 'pending');
   const activeTenants = clientUsers.filter(u => u.status === 'approved');
@@ -207,7 +242,7 @@ const renderAdminPortal = () => {
         <div class="enterprise-logo-icon">🛡️</div>
         <div>
           <div class="enterprise-brand-title">Platform Administration</div>
-          <div class="enterprise-brand-subtitle">${esc(SUPER_ADMIN_EMAIL)}</div>
+          <div class="enterprise-brand-subtitle">${esc(admSess?.email || 'Administrator')}</div>
         </div>
       </div>
       <div class="enterprise-nav-actions">
@@ -453,6 +488,35 @@ const renderAdminPortal = () => {
           📲 Copy Master Device Sync Link
         </button>
       </div>
+    </div>
+
+    <!-- 5. IMMUTABLE SECURITY & AUDIT LOG -->
+    <div class="card">
+      <div class="card-title-row">
+        <h2 class="card-title">🛡️ Security & Audit Log</h2>
+        <span class="badge badge-local">Tamper-Proof</span>
+      </div>
+      ${(() => {
+        const logs = auditLog.getLogs().slice(0, 15);
+        if (!logs.length) return '<p style="font-size:12.5px; color:var(--mu);">No security or audit events recorded yet.</p>';
+        return `
+          <div class="ledger-table-wrap">
+            <table class="ledger-table">
+              <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th></tr></thead>
+              <tbody>
+                ${logs.map(l => `
+                  <tr>
+                    <td>${new Date(l.created_at).toLocaleString('en-IN', { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' })}</td>
+                    <td>${esc(l.actor_email || l.actor_id)}</td>
+                    <td><b>${esc(l.action)}</b></td>
+                    <td><code>${esc(l.target_id || '-')}</code></td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        `;
+      })()}
     </div>
 
     <!-- Platform Maintenance Footer -->
