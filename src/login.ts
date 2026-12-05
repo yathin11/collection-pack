@@ -72,13 +72,19 @@ export const renderAuthPage = () => {
     return;
   }
 
+  const svgBank = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M3 10h18"/><path d="M5 6l7-3 7 3"/><path d="M4 10v11"/><path d="M20 10v11"/><path d="M8 14v3"/><path d="M12 14v3"/><path d="M16 14v3"/></svg>`;
+  const svgBolt = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`;
+  const svgShield = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`;
+  const svgChart = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>`;
+  const svgBio = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/><path d="M14 13.12c0 2.38 0 6.38-1 8.88"/><path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"/><path d="M2 12a10 10 0 0 1 18-6"/><path d="M2 16h.01"/><path d="M21.8 16c.2-2 .131-5.354 0-6"/><path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2"/><path d="M8.65 22c.21-.66.45-1.32.57-2"/><path d="M9 6.8a6 6 0 0 1 9 5.2v2"/></svg>`;
+
   // --------------------------------------------------------------------------
   // Top Minimal Corporate Navbar (Strictly Client-Facing)
   // --------------------------------------------------------------------------
   const navbarHtml = `
     <header class="enterprise-navbar">
       <div class="enterprise-logo-wrap">
-        <div class="enterprise-logo-icon">💼</div>
+        <div class="enterprise-logo-icon">${svgBank}</div>
         <div>
           <div class="enterprise-brand-title">Collection Manager</div>
           <div class="enterprise-brand-subtitle">Enterprise Finance Operations</div>
@@ -102,7 +108,7 @@ export const renderAuthPage = () => {
   const leftHeroHtml = `
     <div class="saas-hero-left">
       <div class="hero-pill-badge">
-        <span>Version 2.4 · Dual Cloud & Offline Engine</span>
+        <span>Release 2.4 · Dual Cloud & Offline Engine</span>
       </div>
 
       <h1 class="hero-main-title">
@@ -110,12 +116,12 @@ export const renderAuthPage = () => {
       </h1>
 
       <p class="hero-main-desc">
-        Designed for micro-lenders, finance enterprises, and collection networks. Automate installment schedules, enforce real-time ledger reconciliation, and eliminate cash leakage.
+        Engineered for micro-lenders, finance enterprises, and collection networks. Automate installment schedules, enforce real-time ledger reconciliation, and eliminate cash leakage.
       </p>
 
       <div class="hero-features-list">
         <div class="hero-feature-card">
-          <div class="hero-feature-icon">⚡</div>
+          <div class="hero-feature-icon">${svgBolt}</div>
           <div>
             <div class="hero-feature-title">Zero-Leakage Real-Time Field Ledger</div>
             <div class="hero-feature-desc">Automated daily & weekly installment tracking with instant receipts, WhatsApp updates, and strict balance verification.</div>
@@ -123,18 +129,18 @@ export const renderAuthPage = () => {
         </div>
 
         <div class="hero-feature-card">
-          <div class="hero-feature-icon">🔒</div>
+          <div class="hero-feature-icon">${svgShield}</div>
           <div>
             <div class="hero-feature-title">Isolated Business Workspaces</div>
-            <div class="hero-feature-desc">Each business operator works inside a dedicated, partitioned workspace with clean financial reconciliation.</div>
+            <div class="hero-feature-desc">Each business operator works inside a dedicated, partitioned workspace with PBKDF2, AES-GCM & RBAC enforcement.</div>
           </div>
         </div>
 
         <div class="hero-feature-card">
-          <div class="hero-feature-icon">📊</div>
+          <div class="hero-feature-icon">${svgChart}</div>
           <div>
             <div class="hero-feature-title">Multi-Sheet Excel & Cloud Synchronization</div>
-            <div class="hero-feature-desc">One-click multi-sheet workbook generation (SpreadsheetML) and seamless background sync with cloud infrastructure.</div>
+            <div class="hero-feature-desc">One-click multi-sheet workbook generation (SpreadsheetML) and seamless background sync across devices.</div>
           </div>
         </div>
       </div>
@@ -279,11 +285,11 @@ export const renderAuthPage = () => {
             </div>
 
             <div style="margin-top: 14px; display: flex; flex-direction: column; gap: 10px;">
-              <button class="btn btn-primary btn-block" id="btn-create-clean-ws" type="button" style="font-size: 15px; padding: 13px;">
-                🚀 Launch Clean Business Workspace
+              <button class="btn btn-primary btn-block" id="btn-create-clean-ws" type="button" style="font-size: 14.5px; padding: 12px;">
+                Launch Clean Business Workspace
               </button>
               <button class="btn btn-secondary btn-block" id="btn-sign-out-setup" type="button">
-                🚪 Sign Out
+                Sign Out
               </button>
             </div>
           </form>
@@ -357,7 +363,7 @@ export const renderAuthPage = () => {
             return `
               <div style="display:flex; gap:6px; align-items:center; margin-bottom:10px;">
                 <button class="biometric-btn" id="btn-bio-signin" type="button" data-email="${esc(firstEmail)}" style="margin-bottom:0; flex:1;">
-                  <span>🪪</span>
+                  ${svgBio}
                   <span>${bioRecords.length ? `Face ID / Fingerprint (${esc(firstEmail)})` : 'Sign In with Face ID / Fingerprint'}</span>
                 </button>
                 ${bioRecords.length ? `
@@ -379,9 +385,9 @@ export const renderAuthPage = () => {
             <input id="si-pass" type="password" placeholder="••••••••" required autocomplete="current-password">
           </div>
 
-          <label style="display:flex; align-items:center; gap:8px; font-size:12px; color:var(--tx-secondary); margin: 4px 0 8px; cursor:pointer;">
-            <input type="checkbox" id="si-enroll-bio" style="width:16px; height:16px; accent-color:var(--primary);" ${!biometricAuth.getEnrolledRecords().length ? 'checked' : ''}>
-            <span>Save Face ID / Fingerprint on this device after sign in</span>
+          <label style="color:var(--tx-secondary); margin: 4px 0 8px; cursor:pointer;">
+            <input type="checkbox" id="si-enroll-bio" ${!biometricAuth.getEnrolledRecords().length ? 'checked' : ''}>
+            <span>Save Face ID / Fingerprint on this device</span>
           </label>
 
           <button class="btn btn-primary btn-block" id="btn-signin" type="button" style="margin-top: 6px; font-size: 14.5px; padding: 12px;">
@@ -416,23 +422,23 @@ export const renderAuthPage = () => {
             <input id="su-pass" type="password" placeholder="Minimum 6 characters" required>
           </div>
 
-          <div style="font-size: 12px; color: var(--mu); line-height: 1.45; background: var(--in); padding: 12px 14px; border-radius: var(--radius-sm); border-left: 3px solid var(--warning); margin: 4px 0;">
-            🔒 <b>Enterprise Rental Gating:</b><br>
-            All tenant registrations require administrative review and rental license activation by platform administration before business workspaces can be launched.
+          <div style="font-size: 12px; color: var(--mu); line-height: 1.45; background: var(--in); padding: 12px 14px; border-radius: var(--radius-sm); border-left: 3px solid var(--warning); box-shadow: var(--skeuo-inset); margin: 4px 0;">
+            <b>Enterprise Rental Verification:</b><br>
+            All tenant registrations require administrative review and license activation before business workspaces can be launched.
           </div>
 
           <button class="btn btn-primary btn-block" id="btn-signup" type="button" style="margin-top: 6px; font-size: 14.5px; padding: 12px;">
-            🚀 Submit Workspace Rental Request
+            Submit Workspace License Request
           </button>
         </form>
 
         <!-- PWA Install & Cache Purge Card -->
-        <div style="margin-top: 20px; padding-top: 14px; border-top: 1px dashed var(--card-border); display: flex; flex-direction: column; gap: 10px; text-align: center;">
+        <div style="margin-top: 18px; padding-top: 14px; border-top: 1px dashed var(--card-border); display: flex; flex-direction: column; gap: 10px; text-align: center;">
           <button class="btn btn-secondary btn-block" id="btn-pwa-install" type="button" style="display: ${pwaManager.canInstall() ? 'flex' : 'none'}; font-size: 13px; justify-content: center;">
-            📲 Install Collection Manager Web App
+            Install Collection Manager Web App
           </button>
-          <button class="btn btn-outline" id="btn-purge-storage" type="button" style="font-size: 11.5px; padding: 6px 14px; opacity: 0.75; margin: 0 auto;">
-            🧹 Clear Browser Cache & Reset Local Data
+          <button class="btn btn-outline" id="btn-purge-storage" type="button" style="font-size: 11.5px; padding: 6px 14px; opacity: 0.78; margin: 0 auto;">
+            Reset Local Cache & Storage
           </button>
         </div>
       </div>

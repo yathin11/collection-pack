@@ -2947,9 +2947,14 @@ export async function boot(): Promise<Workspace> {
   const hh = here === 'plan' ? 'today' : here;
   const isCloud = !!getSupabase();
   const roleLabel = user.role === 'owner'
-    ? '👔 Business Admin'
-    : `🧑‍💼 Officer${user.staff_code ? ' · ' + user.staff_code : ''}`;
+    ? 'Admin'
+    : `Officer${user.staff_code ? ' · ' + user.staff_code : ''}`;
   const dateStr = new Date().toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
+
+  const svgBrand = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M3 10h18"/><path d="M5 6l7-3 7 3"/><path d="M4 10v11"/><path d="M20 10v11"/><path d="M8 14v3"/><path d="M12 14v3"/><path d="M16 14v3"/></svg>`;
+  const svgSync = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>`;
+  const svgLock = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`;
+  const svgSignOut = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>`;
 
   document.querySelector('header.top-header')?.remove();
   document.querySelector('nav.bottom-nav')?.remove();
@@ -2957,7 +2962,7 @@ export async function boot(): Promise<Workspace> {
   const topHeaderHtml = `
     <header class="top-header">
       <div class="brand-wrap">
-        <div class="brand-avatar">💼</div>
+        <div class="brand-avatar">${svgBrand}</div>
         <div class="brand-info">
           <div style="display: flex; align-items: center; gap: 6px;">
             <h1 class="brand-title">${esc(ws.name)}</h1>
@@ -2965,7 +2970,8 @@ export async function boot(): Promise<Workspace> {
           </div>
           <div class="brand-meta">
             <span class="badge ${isCloud ? 'badge-cloud' : 'badge-local'}">
-              ${isCloud ? '☁️ Cloud' : '⚡ Local'}
+              <span style="width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block;"></span>
+              ${isCloud ? 'Live Sync' : 'Offline Mode'}
             </span>
             <span class="date-chip">${esc(user.name || user.email)}${perms.assigned_area ? ` · ${esc(perms.assigned_area)}` : ''}</span>
             <span class="date-chip">· ${dateStr}</span>
@@ -2983,17 +2989,17 @@ export async function boot(): Promise<Workspace> {
 
       <div class="header-actions">
         ${isCloud ? `
-          <button class="theme-btn" id="btn-sync-now" title="Sync Live Data Now" type="button">↻</button>
+          <button class="theme-btn" id="btn-sync-now" title="Sync Live Data Now" type="button">${svgSync}</button>
         ` : ''}
         ${hasQuickUnlock ? `
-          <button class="theme-btn" id="btn-app-lock" title="Lock App (Face ID / PIN)" type="button">🔒</button>
+          <button class="theme-btn" id="btn-app-lock" title="Lock App (Face ID / PIN)" type="button">${svgLock}</button>
         ` : ''}
         <button class="theme-btn" id="theme-toggle" title="Toggle Light/Dark Theme" type="button">
           ${document.documentElement.getAttribute('data-theme') === 'light' ? '🌙' : '☀️'}
         </button>
-        <button class="btn btn-secondary" id="btn-top-logout" style="font-size: 12px; padding: 6px 12px;" type="button" title="Sign Out of Business Workspace">
-          <span class="btn-text-desktop">🚪 Sign Out</span>
-          <span class="btn-text-mobile" style="display: none;">🚪</span>
+        <button class="btn btn-secondary" id="btn-top-logout" style="font-size: 12px; padding: 6px 11px; min-height: 34px;" type="button" title="Sign Out of Business Workspace">
+          <span class="btn-text-desktop" style="display:inline-flex;align-items:center;gap:5px;">${svgSignOut} Sign Out</span>
+          <span class="btn-text-mobile" style="display: none; align-items:center;">${svgSignOut}</span>
         </button>
       </div>
     </header>
@@ -3026,9 +3032,9 @@ export async function boot(): Promise<Workspace> {
 
   document.getElementById('btn-sync-now')?.addEventListener('click', async () => {
     const btn = document.getElementById('btn-sync-now');
-    if (btn) btn.textContent = '⏳';
+    if (btn) btn.style.opacity = '0.5';
     const ok = await cloudSync.syncNow(ws.id);
-    if (btn) btn.textContent = '↻';
+    if (btn) btn.style.opacity = '1';
     toast(ok ? 'Live data synced across devices!' : 'Cloud sync skipped (check connection/Supabase setup).', ok ? 'success' : 'info');
   });
 
@@ -3055,8 +3061,8 @@ export function showAppLockOverlay(user: UserAccount) {
   overlay.className = 'cm-modal-overlay cm-lock-overlay';
   overlay.innerHTML = `
     <div class="cm-modal-card" style="max-width: 380px; text-align: center;">
-      <div style="width: 56px; height: 56px; border-radius: 16px; background: var(--primary-light); color: var(--primary); display: flex; align-items: center; justify-content: center; font-size: 26px; margin: 0 auto 12px; border: 1px solid var(--primary-border);">
-        🔐
+      <div style="width: 52px; height: 52px; border-radius: 14px; background: var(--primary-light); color: var(--primary); display: flex; align-items: center; justify-content: center; margin: 0 auto 12px; border: 1px solid var(--primary-border); box-shadow: var(--skeuo-bevel), var(--shadow-xs);">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
       </div>
       <h2 style="font-size: 19px; font-weight: 800; color: var(--tx);">Workspace Locked</h2>
       <p style="font-size: 13px; color: var(--mu); margin: 4px 0 18px;">
@@ -3065,7 +3071,8 @@ export function showAppLockOverlay(user: UserAccount) {
 
       ${hasBio ? `
         <button class="btn btn-primary btn-block" id="btn-unlock-bio" type="button" style="padding: 13px; margin-bottom: 12px;">
-          🪪 Unlock with Face ID / Fingerprint
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/><path d="M14 13.12c0 2.38 0 6.38-1 8.88"/><path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"/><path d="M2 12a10 10 0 0 1 18-6"/><path d="M2 16h.01"/><path d="M21.8 16c.2-2 .131-5.354 0-6"/><path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2"/><path d="M8.65 22c.21-.66.45-1.32.57-2"/><path d="M9 6.8a6 6 0 0 1 9 5.2v2"/></svg>
+          Unlock with Face ID / Fingerprint
         </button>
       ` : ''}
 
@@ -3359,7 +3366,7 @@ export function rowHtml(r: Row, isPlanned = false, extraHtml = ''): string {
           ? `<div class="collect-popup-trigger-row">
               <span style="font-size: 12px; color: var(--success-text); font-weight: 600;">✓ Today's collection recorded</span>
               <button class="btn btn-outline collect-popup-btn" data-a="open-collect" data-extra="1" data-id="${r.l.id}" type="button" style="font-size: 12.5px; padding: 7px 14px; min-height: 36px;">
-                ＋ Extra / Advance
+                + Extra / Advance
               </button>
             </div>`
           : `<div class="collect-popup-trigger-row">
@@ -3367,11 +3374,11 @@ export function rowHtml(r: Row, isPlanned = false, extraHtml = ''): string {
                 Due today: <b style="color: var(--tx); font-size: 14px;">${money(d)}</b>
               </div>
               <button class="btn btn-primary collect-popup-btn" data-a="open-collect" data-extra="0" data-id="${r.l.id}" type="button">
-                💳 Collect Payment
+                Collect Payment
               </button>
             </div>`
       ) : (
-        r.cleared ? `<div class="cleared-badge">🎉 Fully Cleared</div>` : ''
+        r.cleared ? `<div class="cleared-badge">✓ Loan Fully Cleared</div>` : ''
       )}
     </div>
   `;
