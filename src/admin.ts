@@ -35,7 +35,7 @@ const renderAdminPortal = () => {
   if (!isSuperAdmin) {
     app.innerHTML = `
       <div style="max-width: 440px; margin: 40px auto 0; padding: 0 4px;">
-        <div class="saas-auth-card" style="border-top: 4px solid var(--primary);">
+        <div class="saas-auth-card card-tint-primary">
           <div class="saas-auth-header">
             <div style="width: 48px; height: 48px; border-radius: 10px; background: var(--primary); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 22px; margin: 0 auto 12px;">
               🛡️
@@ -285,7 +285,7 @@ const renderAdminPortal = () => {
     ${inspectorHtml}
 
     <!-- 1. PENDING RENTAL APPROVALS SECTION -->
-    <div class="card" style="border-left: 4px solid ${pendingClients.length > 0 ? 'var(--warning)' : 'var(--card-border)'};">
+    <div class="card ${pendingClients.length > 0 ? 'card-tint-warning' : ''}">
       <div class="card-title-row">
         <div>
           <h2 class="card-title">
@@ -300,7 +300,7 @@ const renderAdminPortal = () => {
 
       <div id="pending-clients-list">
         ${pendingClients.length > 0 ? pendingClients.map(u => `
-          <div class="collect-card" style="border-left: 4px solid var(--warning);">
+          <div class="collect-card card-tint-warning">
             <div style="display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
               <div style="min-width: 220px; flex: 1;">
                 <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
@@ -351,7 +351,7 @@ const renderAdminPortal = () => {
         const isSuspended = ownerUser?.status === 'rejected';
 
         return `
-          <div class="collect-card" style="border-left: 4px solid ${isSuspended ? 'var(--risk)' : 'var(--success)'};">
+          <div class="collect-card ${isSuspended ? 'card-tint-risk' : 'card-tint-success'}">
             <div style="display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
               <div style="min-width: 220px; flex: 1;">
                 <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
@@ -453,7 +453,7 @@ const renderAdminPortal = () => {
     </div>
 
     <!-- 4. CROSS-DEVICE CLOUD SYNC CONFIGURATION -->
-    <div class="card" style="border-left: 4px solid var(--accent);">
+    <div class="card card-tint-primary">
       <div class="card-title-row">
         <div>
           <h2 class="card-title">☁️ Platform Cross-Device Cloud Sync</h2>

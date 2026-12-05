@@ -157,7 +157,7 @@ const csv = (r: any[]) => {
       </div>
 
       <!-- TEAM & FIELD COLLECTOR AUTHORIZATION SECTION (Admin Only) -->
-      <div class="card" style="border-left: 4px solid var(--success);">
+      <div class="card card-tint-success">
         <div class="card-title-row">
           <div>
             <h2 class="card-title">👥 Team & Collector Authorization</h2>
@@ -299,7 +299,7 @@ const csv = (r: any[]) => {
       </div>
 
       <!-- MOBILE DEVICE SYNC BRIDGE (Fixes Laptop <-> Phone login without waiting on external DB) -->
-      <div class="card" style="border-left: 4px solid var(--accent);">
+      <div class="card card-tint-primary">
         <div class="card-title-row">
           <div>
             <h2 class="card-title">📲 Link Phone / Mobile Device</h2>
@@ -325,7 +325,7 @@ const csv = (r: any[]) => {
       ` : ''}
 
       <!-- BIOMETRIC FACE ID & QUICK PIN SECURITY (Both Owner & Collector) -->
-      <div class="card" style="border-left: 4px solid var(--accent);">
+      <div class="card card-tint-primary">
         <div class="card-title-row">
           <div>
             <h2 class="card-title">🪪 Face ID, Biometric & PIN Lock</h2>
@@ -397,7 +397,7 @@ const csv = (r: any[]) => {
 
       ${!isCollector ? `
       <!-- EXCEL SPREADSHEET BACKUPS SECTION -->
-      <div class="card" style="border-left: 4px solid var(--success);">
+      <div class="card card-tint-success">
         <div class="card-title-row">
           <div>
             <h2 class="card-title">📊 Excel & Spreadsheet Backups</h2>
@@ -434,7 +434,7 @@ const csv = (r: any[]) => {
       </div>
 
       <!-- CLOUD BACKUP & SUPABASE SYNC SECTION -->
-      <div class="card" style="border-left: 4px solid var(--primary);">
+      <div class="card card-tint-primary">
         <div class="card-title-row">
           <div>
             <h2 class="card-title">☁️ Cloud Backup & Supabase Sync</h2>

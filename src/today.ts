@@ -68,7 +68,7 @@ async function render() {
     ? shiftManager.getTodayShifts(on).filter(s => s.officer_id === curUser.id && s.status === 'ended')
     : [];
   const shiftCardHtml = `
-    <div class="card" id="shift-tracker-card" style="border-left: 4px solid ${activeShift ? 'var(--success)' : 'var(--primary)'};">
+    <div class="card ${activeShift ? 'card-tint-success' : 'card-tint-primary'}" id="shift-tracker-card">
       ${activeShift ? (() => {
         const startT = new Date(activeShift.started_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
         return `

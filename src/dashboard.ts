@@ -82,7 +82,7 @@ import {
 
       app.innerHTML = `
         ${isCollector ? `
-          <div class="card" style="padding:10px 14px; border-left:4px solid var(--success); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <div class="card card-tint-success" style="padding:10px 16px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
             <div style="font-size:13px;">
               🧑‍💼 Signed in as Field Collector: <b>${esc(curUser?.name || '')}</b>
             </div>
@@ -205,7 +205,7 @@ import {
         </div>
 
         ${!isCollector && collectorStats.length > 0 ? `
-          <div class="card" style="border-left: 4px solid var(--accent);">
+          <div class="card card-tint-primary">
             <div class="card-title-row">
               <h3 class="card-title">👥 Today's Collections by Staff</h3>
               <a href="settings.html" style="font-size: 12.5px; font-weight: 600; color: var(--accent);">Manage Collectors →</a>
@@ -231,7 +231,7 @@ import {
           const todayShifts = shiftManager.getTodayShifts(t);
           if (!todayShifts.length) return '';
           return `
-            <div class="card" style="border-left: 4px solid var(--success);">
+            <div class="card card-tint-success">
               <div class="card-title-row">
                 <h3 class="card-title">🚚 Today's Officer Shifts, Routes & KM</h3>
                 <span class="badge badge-cloud">${todayShifts.length} Shift${todayShifts.length === 1 ? '' : 's'}</span>
@@ -274,7 +274,7 @@ import {
           </div>
           ${pend.length > 0
             ? pend.slice(0, 5).map(r => `
-                <div class="collect-card" style="border-left: 4px solid var(--warning);">
+                <div class="collect-card card-tint-warning">
                   <div class="collect-header">
                     <div>
                       <h4 class="customer-name">${esc(r.c.name)}</h4>
@@ -301,7 +301,7 @@ import {
 
         <!-- High Risk Section (if any) -->
         ${risk.length > 0 ? `
-          <div class="card" style="border-left: 4px solid var(--risk);">
+          <div class="card card-tint-risk">
             <div class="card-title-row">
               <h3 class="card-title" style="color: var(--risk);">🚨 High Risk Loans (${risk.length})</h3>
             </div>

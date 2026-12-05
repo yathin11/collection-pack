@@ -422,7 +422,7 @@ export const renderAuthPage = () => {
             <input id="su-pass" type="password" placeholder="Minimum 6 characters" required>
           </div>
 
-          <div style="font-size: 12px; color: var(--mu); line-height: 1.45; background: var(--in); padding: 12px 14px; border-radius: var(--radius-sm); border-left: 3px solid var(--warning); box-shadow: var(--skeuo-inset); margin: 4px 0;">
+          <div style="font-size: 12px; color: var(--mu); line-height: 1.45; background: var(--warning-light); padding: 12px 16px; border-radius: var(--radius-md); border: 1px solid var(--warning-border); margin: 4px 0;">
             <b>Enterprise Rental Verification:</b><br>
             All tenant registrations require administrative review and license activation before business workspaces can be launched.
           </div>

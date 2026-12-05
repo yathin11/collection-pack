@@ -189,7 +189,7 @@ import {
         </div>
       </details>
       ` : `
-        <div class="card" style="border-left:4px solid var(--accent); padding:12px 16px;">
+        <div class="card card-tint-primary" style="padding:12px 16px;">
           <div style="font-size:13px; color:var(--tx-secondary);">
             🧑‍💼 <b>Collector View</b>${perms.assigned_area ? ` · Assigned Area: <b>${esc(perms.assigned_area)}</b>` : ''} — Directory is read-only. Contact Business Admin to issue or delete loans.
           </div>

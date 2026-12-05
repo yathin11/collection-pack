@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cm-shell-v6';
+const CACHE_NAME = 'cm-shell-v7';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();

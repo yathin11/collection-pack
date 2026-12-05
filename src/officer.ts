@@ -78,7 +78,7 @@ function renderOfficerPortal() {
         </button>
       </header>
 
-      <div class="saas-auth-card" style="border-top: 3px solid var(--success);">
+      <div class="saas-auth-card card-tint-success">
         <div class="saas-auth-header" style="text-align: left; margin-bottom: 16px;">
           <span class="role-badge collector" style="margin-bottom: 8px;">GPS Shift & Collection Terminal</span>
           <h2 class="saas-auth-title" style="font-size: 20px;">${inviteParam ? 'Activate Officer Account' : 'Collection Officer Sign In'}</h2>

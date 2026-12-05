@@ -236,7 +236,7 @@ import {
 
         <!-- Individual Borrower Profile Header (when specific individual is selected) -->
         ${singleCustomer ? `
-          <div class="card" style="border-left: 4px solid var(--primary);">
+          <div class="card card-tint-primary">
             <div class="card-title-row" style="margin-bottom: 10px;">
               <div>
                 <span class="sub-label" style="color: var(--primary);">Individual Borrower Passbook</span>
