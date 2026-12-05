@@ -12,6 +12,7 @@ import {
   bindPay,
   userManager,
   getUserPermissions,
+  shiftManager,
   $,
   Row,
   toast,
@@ -226,6 +227,45 @@ import {
           </div>
         ` : ''}
 
+        ${!isCollector ? (() => {
+          const todayShifts = shiftManager.getTodayShifts(t);
+          if (!todayShifts.length) return '';
+          return `
+            <div class="card" style="border-left: 4px solid var(--success);">
+              <div class="card-title-row">
+                <h3 class="card-title">🚚 Today's Officer Shifts, Routes & KM</h3>
+                <span class="badge badge-cloud">${todayShifts.length} Shift${todayShifts.length === 1 ? '' : 's'}</span>
+              </div>
+              ${todayShifts.map(sh => {
+                const startTime = new Date(sh.started_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+                const endTime = sh.ended_at ? new Date(sh.ended_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : '';
+                return `
+                  <div class="shift-card">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+                      <div>
+                        <strong style="font-size:14px;">${esc(sh.officer_name)}</strong>
+                        ${sh.officer_code ? `<span class="tag tag-plan" style="margin-left:4px;">${esc(sh.officer_code)}</span>` : ''}
+                      </div>
+                      <span class="badge ${sh.status === 'active' ? 'badge-local' : 'badge-cloud'}">
+                        ${sh.status === 'active' ? '● Shift Active' : '✓ Shift Ended'}
+                      </span>
+                    </div>
+                    <div class="shift-route-line">
+                      <span>🟢 Start: <b>${esc(sh.start_place)}</b> (${startTime})</span>
+                      <span>${sh.end_place ? `🏁 End: <b>${esc(sh.end_place)}</b> (${endTime})` : '⏳ On Route...'}</span>
+                    </div>
+                    <div class="shift-stats-strip">
+                      <div><span class="sub-label">Total Collected</span><b>${money(sh.total_collected)}</b></div>
+                      <div><span class="sub-label">Receipts</span><b>${sh.receipt_count}</b></div>
+                      <div><span class="sub-label">Travelled</span><b>${Number(sh.travelled_km || 0).toFixed(2)} km</b></div>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `;
+        })() : ''}
+
         <!-- Pending Overdue Attention Section -->
         <div class="card">
           <div class="card-title-row">
@@ -285,6 +325,45 @@ import {
             `).join('')}
           </div>
         ` : ''}
+
+        ${!isCollector ? (() => {
+          const todayShifts = shiftManager.getTodayShifts(t);
+          if (!todayShifts.length) return '';
+          return `
+            <div class="card" style="border-left: 4px solid var(--success);">
+              <div class="card-title-row">
+                <h3 class="card-title">🚚 Today's Officer Shifts, Routes & KM</h3>
+                <span class="badge badge-cloud">${todayShifts.length} Shift${todayShifts.length === 1 ? '' : 's'}</span>
+              </div>
+              ${todayShifts.map(sh => {
+                const startTime = new Date(sh.started_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+                const endTime = sh.ended_at ? new Date(sh.ended_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : '';
+                return `
+                  <div class="shift-card">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+                      <div>
+                        <strong style="font-size:14px;">${esc(sh.officer_name)}</strong>
+                        ${sh.officer_code ? `<span class="tag tag-plan" style="margin-left:4px;">${esc(sh.officer_code)}</span>` : ''}
+                      </div>
+                      <span class="badge ${sh.status === 'active' ? 'badge-local' : 'badge-cloud'}">
+                        ${sh.status === 'active' ? '● Shift Active' : '✓ Shift Ended'}
+                      </span>
+                    </div>
+                    <div class="shift-route-line">
+                      <span>🟢 Start: <b>${esc(sh.start_place)}</b> (${startTime})</span>
+                      <span>${sh.end_place ? `🏁 End: <b>${esc(sh.end_place)}</b> (${endTime})` : '⏳ On Route...'}</span>
+                    </div>
+                    <div class="shift-stats-strip">
+                      <div><span class="sub-label">Total Collected</span><b>${money(sh.total_collected)}</b></div>
+                      <div><span class="sub-label">Receipts</span><b>${sh.receipt_count}</b></div>
+                      <div><span class="sub-label">Travelled</span><b>${Number(sh.travelled_km || 0).toFixed(2)} km</b></div>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `;
+        })() : ''}
       `;
     };
 

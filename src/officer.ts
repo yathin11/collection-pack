@@ -1,0 +1,203 @@
+import {
+  db,
+  userManager,
+  authSession,
+  biometricAuth,
+  cloudSync,
+  isCloudEnabled,
+  initTheme,
+  toggleTheme,
+  toast,
+  esc,
+  SUPER_ADMIN_EMAIL,
+} from './core';
+
+initTheme();
+
+const params = new URLSearchParams(location.search);
+const preOfficerId = (params.get('id') || '').trim();
+const preBiz = (params.get('biz') || '').trim();
+const syncTokenParam = params.get('sync');
+
+if (syncTokenParam) {
+  const res = cloudSync.importSyncBundle(syncTokenParam);
+  try {
+    const cleanUrl = new URL(location.href);
+    cleanUrl.searchParams.delete('sync');
+    history.replaceState(null, '', cleanUrl.pathname + cleanUrl.search);
+  } catch { /* ignore */ }
+  setTimeout(() => {
+    if (res.ok && res.count > 0) {
+      toast('📲 Officer workspace & ID synced to this phone! Enter password or Face ID to start.', 'success');
+    }
+  }, 200);
+}
+
+async function renderOfficerPortal() {
+  const app = document.getElementById('app');
+  if (!app) return;
+
+  // If already signed in as an officer, go directly to Today's Shift
+  const activeSession = authSession.getActiveSession();
+  const currentUser = activeSession
+    ? userManager.getUsers().find(u => u.id === activeSession.userId || u.email.toLowerCase() === activeSession.email.toLowerCase())
+    : null;
+  if (currentUser && currentUser.status === 'approved' && currentUser.role === 'collector') {
+    const ws = db.getCurrentWorkspace();
+    if (ws) {
+      location.href = 'today.html';
+      return;
+    }
+  }
+
+  const bioRecords = biometricAuth.getEnrolledRecords();
+  const officerBio = bioRecords.find(r => r.role === 'collector') || bioRecords[0];
+  const bioSupported = await biometricAuth.isSupported();
+  const defaultId = preOfficerId || officerBio?.email || '';
+
+  app.innerHTML = `
+    <div style="max-width: 460px; margin: 18px auto 0; padding: 0 4px;">
+      <header class="saas-header" style="margin-bottom: 18px;">
+        <div class="saas-brand">
+          <div class="saas-brand-mark" style="background: linear-gradient(135deg, #059669, #0d9488);">🧑‍💼</div>
+          <div>
+            <div class="saas-brand-name">Field Officer Portal</div>
+            <div class="saas-brand-sub">${esc(preBiz || 'Collection Operations & Shift App')}</div>
+          </div>
+        </div>
+        <button class="theme-btn" id="theme-toggle-btn" title="Toggle Theme" type="button">
+          ${document.documentElement.getAttribute('data-theme') === 'light' ? '🌙' : '☀️'}
+        </button>
+      </header>
+
+      <div class="saas-auth-card" style="border-top: 4px solid var(--success);">
+        <div class="saas-auth-header" style="text-align: left; margin-bottom: 16px;">
+          <span class="role-badge collector" style="margin-bottom: 8px;">📍 GPS Shift & Collection Officer</span>
+          <h2 class="saas-auth-title" style="font-size: 20px;">Collection Officer Sign In</h2>
+          <p class="saas-auth-subtitle">
+            Sign in with the <b>Officer ID</b> or email issued by your Business Admin to start today's route, track KM & collect payments.
+          </p>
+        </div>
+
+        <form id="officer-signin-form" onsubmit="return false;">
+          <div class="form-field">
+            <label for="off-id">Officer ID or Email *</label>
+            <input id="off-id" type="text" placeholder="e.g. OFF-01 or officer@company.com" value="${esc(defaultId)}" required autofocus autocomplete="username">
+          </div>
+
+          <div class="form-field">
+            <label for="off-pass">Officer Password *</label>
+            <input id="off-pass" type="password" placeholder="••••••••" required autocomplete="current-password">
+          </div>
+
+          <label style="display:flex; align-items:center; gap:8px; font-size:12.5px; color:var(--tx-secondary); margin: 4px 0 12px; cursor:pointer;">
+            <input type="checkbox" id="off-enroll-bio" style="width:17px; height:17px; accent-color:var(--success);" ${bioSupported && !officerBio ? 'checked' : ''}>
+            <span>Save Face ID / Fingerprint unlock on this phone</span>
+          </label>
+
+          <button class="btn btn-primary btn-block" id="btn-off-signin" type="button" style="background: var(--success); border-color: var(--success); font-size: 15px; padding: 12px;">
+            ▶ Sign In & Open Field Shift
+          </button>
+
+          <div style="display:flex; align-items:center; gap:10px; margin: 14px 0 10px; color:var(--mu); font-size:11.5px;">
+            <span style="flex:1; height:1px; background:var(--card-border);"></span>
+            <span>OR INSTANT VERIFICATION</span>
+            <span style="flex:1; height:1px; background:var(--card-border);"></span>
+          </div>
+
+          <button class="biometric-btn" id="btn-off-bio" type="button" style="border-color: var(--success); color: var(--success); background: rgba(5, 150, 105, 0.08);">
+            <span>🪪</span>
+            <span>${officerBio ? `Sign In with Face ID / Fingerprint (${esc(officerBio.email)})` : 'Sign In with Face ID / Fingerprint'}</span>
+          </button>
+        </form>
+
+        <div style="margin-top: 18px; padding-top: 14px; border-top: 1px dashed var(--card-border); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; font-size: 12px;">
+          <span style="color: var(--mu);">Business Owner?</span>
+          <a href="login.html" style="color: var(--primary); font-weight: 700;">Switch to Business Owner Login →</a>
+        </div>
+      </div>
+    </div>
+  `;
+
+  document.getElementById('theme-toggle-btn')?.addEventListener('click', () => {
+    const next = toggleTheme();
+    const btn = document.getElementById('theme-toggle-btn');
+    if (btn) btn.textContent = next === 'light' ? '🌙' : '☀️';
+  });
+
+  const enterOfficerApp = (user: ReturnType<typeof userManager.getCurrentUser>) => {
+    if (!user) return;
+    if (user.role === 'admin' && user.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()) {
+      location.href = 'admin.html';
+      return;
+    }
+    const allWorkspaces = db.getWorkspaces();
+    let ws = allWorkspaces.find(w => w.id === user.workspace_id);
+    if (!ws && user.role === 'owner') {
+      ws = allWorkspaces.find(w => w.owner_id === user.id || w.owner_email?.toLowerCase() === user.email.toLowerCase());
+    }
+    if (!ws) {
+      toast('Workspace not linked yet. Ask your Business Admin for the shared Officer Link.', 'error');
+      return;
+    }
+    db.setCurrentWorkspace(ws);
+    toast(`Welcome ${user.name}! Loading Today's Shift...`, 'success');
+    setTimeout(() => {
+      location.href = user.role === 'collector' ? 'today.html' : 'dashboard.html';
+    }, 250);
+  };
+
+  document.getElementById('btn-off-bio')?.addEventListener('click', async () => {
+    const typed = (document.getElementById('off-id') as HTMLInputElement).value.trim().toLowerCase();
+    const matchedUser = typed
+      ? userManager.getUsers().find(u => u.email.toLowerCase() === typed || (u.staff_code || '').toLowerCase() === typed)
+      : undefined;
+    const res = await biometricAuth.authenticate(matchedUser?.email || officerBio?.email);
+    if (!res.success || !res.user) {
+      toast(res.error || 'Biometric not saved on this phone yet. Sign in once with password and keep Face ID checked.', 'info');
+      return;
+    }
+    enterOfficerApp(res.user);
+  });
+
+  const handleOfficerSignIn = async () => {
+    const idVal = (document.getElementById('off-id') as HTMLInputElement).value.trim();
+    const pass = (document.getElementById('off-pass') as HTMLInputElement).value;
+    if (!idVal || !pass) {
+      toast('Enter your Officer ID (or email) and password', 'error');
+      return;
+    }
+    const authRes = await userManager.verifyCredentials(idVal, pass);
+    if (!authRes.success || !authRes.user) {
+      if ((authRes.error || '').includes('No account') && !isCloudEnabled()) {
+        toast('Officer profile not found on this phone. Ask your Owner to share your personal Officer Link.', 'error');
+      } else {
+        toast(authRes.error || 'Invalid Officer ID or password.', 'error');
+      }
+      return;
+    }
+
+    const user = authRes.user;
+    const shouldEnroll = (document.getElementById('off-enroll-bio') as HTMLInputElement)?.checked;
+    if (shouldEnroll && bioSupported && !biometricAuth.hasEnrolledForEmail(user.email)) {
+      const bioRes = await biometricAuth.enroll(user);
+      if (bioRes.success) {
+        toast('Face ID / Fingerprint linked to this phone!', 'success');
+      }
+    }
+    enterOfficerApp(user);
+  };
+
+  document.getElementById('btn-off-signin')?.addEventListener('click', handleOfficerSignIn);
+  document.getElementById('off-pass')?.addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleOfficerSignIn();
+    }
+  });
+}
+
+(async () => {
+  await cloudSync.pullDirectory();
+  await renderOfficerPortal();
+})();

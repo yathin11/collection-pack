@@ -352,19 +352,18 @@ export const renderAuthPage = () => {
         <form id="signin-form" onsubmit="return false;">
           ${(() => {
             const bioRecords = biometricAuth.getEnrolledRecords();
-            if (!bioRecords.length) return '';
-            const firstEmail = bioRecords[0].email;
+            const firstEmail = bioRecords[0]?.email || '';
             return `
               <button class="biometric-btn" id="btn-bio-signin" type="button" data-email="${esc(firstEmail)}">
                 <span>🪪</span>
-                <span>Unlock with Face ID / Fingerprint (${esc(firstEmail)})</span>
+                <span>${bioRecords.length ? `Sign In with Face ID / Fingerprint (${esc(firstEmail)})` : 'Sign In with Face ID / Fingerprint'}</span>
               </button>
             `;
           })()}
 
           <div class="form-field">
-            <label for="si-email">Business Owner / Collector Email</label>
-            <input id="si-email" type="email" placeholder="owner@enterprise.com or collector@..." value="${esc(biometricAuth.getEnrolledRecords()[0]?.email || '')}" required autofocus autocomplete="username">
+            <label for="si-email">Business Owner Email</label>
+            <input id="si-email" type="email" placeholder="owner@enterprise.com" value="${esc(biometricAuth.getEnrolledRecords()[0]?.email || '')}" required autofocus autocomplete="username">
           </div>
 
           <div class="form-field">
@@ -372,7 +371,12 @@ export const renderAuthPage = () => {
             <input id="si-pass" type="password" placeholder="••••••••" required autocomplete="current-password">
           </div>
 
-          <button class="btn btn-primary btn-block" id="btn-signin" type="button" style="margin-top: 10px; font-size: 14.5px; padding: 12px;">
+          <label style="display:flex; align-items:center; gap:8px; font-size:12px; color:var(--tx-secondary); margin: 4px 0 8px; cursor:pointer;">
+            <input type="checkbox" id="si-enroll-bio" style="width:16px; height:16px; accent-color:var(--primary);" ${!biometricAuth.getEnrolledRecords().length ? 'checked' : ''}>
+            <span>Save Face ID / Fingerprint on this device after sign in</span>
+          </label>
+
+          <button class="btn btn-primary btn-block" id="btn-signin" type="button" style="margin-top: 6px; font-size: 14.5px; padding: 12px;">
             Sign In to Workspace
           </button>
         </form>
@@ -414,9 +418,12 @@ export const renderAuthPage = () => {
           </button>
         </form>
 
-        <!-- Cache Purge Card -->
-        <div style="margin-top: 24px; padding-top: 16px; border-top: 1px dashed var(--card-border); text-align: center;">
-          <button class="btn btn-outline" id="btn-purge-storage" type="button" style="font-size: 11.5px; padding: 6px 14px; opacity: 0.75;">
+        <!-- Officer Portal Switcher & Cache Purge Card -->
+        <div style="margin-top: 20px; padding-top: 14px; border-top: 1px dashed var(--card-border); display: flex; flex-direction: column; gap: 10px; text-align: center;">
+          <a href="officer.html" class="btn btn-secondary btn-block" style="font-size: 13px; border-color: var(--success); color: var(--success);">
+            🧑‍💼 Collection Officer? Open Officer Sign-In Portal →
+          </a>
+          <button class="btn btn-outline" id="btn-purge-storage" type="button" style="font-size: 11.5px; padding: 6px 14px; opacity: 0.75; margin: 0 auto;">
             🧹 Clear Browser Cache & Reset Local Data
           </button>
         </div>
@@ -453,7 +460,7 @@ export const renderAuthPage = () => {
     const emailInput = (document.getElementById('si-email') as HTMLInputElement)?.value.trim().toLowerCase();
     const res = await biometricAuth.authenticate(emailInput || undefined);
     if (!res.success || !res.user) {
-      toast(res.error || 'Biometric verification failed. Please enter your password.', 'error');
+      toast(res.error || 'No Face ID saved on this device yet. Sign in once with password while "Save Face ID" is checked.', 'info');
       return;
     }
     const user = res.user;
@@ -481,7 +488,7 @@ export const renderAuthPage = () => {
     }
   });
 
-  // Handle Client Sign In (with Smart Super Admin Detection & Password Verification!)
+  // Handle Client Sign In (with Smart Super Admin Detection & Optional Biometric Enrollment)
   const handleSignIn = async () => {
     const email = (document.getElementById('si-email') as HTMLInputElement).value.trim().toLowerCase();
     const pass = (document.getElementById('si-pass') as HTMLInputElement).value;
@@ -502,8 +509,8 @@ export const renderAuthPage = () => {
         }, 300);
         return;
       }
-      if ((authRes.error || '').includes('No account registered') && !isCloudEnabled()) {
-        toast('Account not found on this device. Open Settings → Mobile Sync Link on your laptop to link this phone.', 'error');
+      if ((authRes.error || '').includes('No account') && !isCloudEnabled()) {
+        toast('Account not found on this browser. Configure Cloud Sync in /admin or open a Mobile Sync Link from your primary device.', 'error');
       } else {
         toast(authRes.error || 'Authentication failed. Please verify your credentials.', 'error');
       }
@@ -517,6 +524,17 @@ export const renderAuthPage = () => {
     if (user.role === 'admin' && user.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()) {
       location.href = 'admin.html';
       return;
+    }
+
+    // Optionally enroll Face ID / Fingerprint on this device if supported & checked
+    const enrollBioChecked = (document.getElementById('si-enroll-bio') as HTMLInputElement)?.checked;
+    if (enrollBioChecked && !biometricAuth.hasEnrolledForEmail(user.email)) {
+      if (await biometricAuth.isSupported()) {
+        const bioRes = await biometricAuth.enroll(user);
+        if (bioRes.success) {
+          toast('Face ID / Fingerprint enabled on this device!', 'success');
+        }
+      }
     }
 
     // Client / Collector redirect: connect workspace directly

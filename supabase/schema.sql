@@ -106,6 +106,7 @@ create table if not exists payments (
 create table if not exists cm_users (
   id text primary key,
   email text unique not null,
+  staff_code text,
   name text not null,
   phone text default '',
   business_name text,
@@ -115,7 +116,36 @@ create table if not exists cm_users (
   workspace_id text,
   permissions jsonb,
   created_at text,
+  approved_by text,
   approved_at text,
+  email_verified boolean default false,
+  updated_at timestamptz default now()
+);
+
+create table if not exists cm_shifts (
+  id text primary key,
+  workspace_id text not null,
+  officer_id text not null,
+  officer_name text not null,
+  officer_code text,
+  shift_date text not null,
+  status text not null default 'active',
+  started_at text not null,
+  start_place text not null,
+  start_lat double precision,
+  start_lng double precision,
+  ended_at text,
+  end_place text,
+  end_lat double precision,
+  end_lng double precision,
+  waypoints jsonb default '[]'::jsonb,
+  travelled_km numeric default 0,
+  manual_km numeric,
+  total_collected numeric default 0,
+  receipt_count int default 0,
+  cash_collected numeric default 0,
+  upi_collected numeric default 0,
+  bank_collected numeric default 0,
   updated_at timestamptz default now()
 );
 
@@ -135,9 +165,11 @@ create table if not exists cm_workspaces (
 
 alter table cm_users enable row level security;
 alter table cm_workspaces enable row level security;
+alter table cm_shifts enable row level security;
 
 create policy "cm_users_public_sync" on cm_users for all using (true) with check (true);
 create policy "cm_workspaces_public_sync" on cm_workspaces for all using (true) with check (true);
+create policy "cm_shifts_public_sync" on cm_shifts for all using (true) with check (true);
 
 create table if not exists plan_days (
   id uuid primary key default gen_random_uuid(),

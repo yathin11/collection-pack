@@ -123,10 +123,11 @@ const csv = (r: any[]) => {
             const active = st.status === 'approved';
             return `
               <div class="staff-card">
-                <div>
+                <div style="flex:1 1 230px;">
                   <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                     <strong style="font-size:14px;">${esc(st.name)}</strong>
-                    <span class="role-badge collector">🧑‍💼 Collector</span>
+                    ${st.staff_code ? `<span class="tag tag-plan" style="font-weight:800;">ID: ${esc(st.staff_code)}</span>` : ''}
+                    <span class="role-badge collector">🧑‍💼 Officer</span>
                     <span class="badge ${active ? 'badge-cloud' : 'badge-local'}" style="${!active ? 'background:rgba(220,38,38,0.1); color:var(--risk);' : ''}">
                       ${active ? '● Active' : '⛔ Suspended'}
                     </span>
@@ -142,6 +143,12 @@ const csv = (r: any[]) => {
                   </div>
                 </div>
                 <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                  <button class="btn btn-primary" data-share-officer="${esc(st.id)}" type="button" style="font-size:12px; padding:6px 10px;">
+                    📲 Copy Officer Link
+                  </button>
+                  <button class="btn btn-secondary" data-wa-officer="${esc(st.id)}" type="button" style="font-size:12px; padding:6px 10px;">
+                    💬 WhatsApp
+                  </button>
                   <button class="btn btn-secondary" data-toggle-staff="${esc(st.id)}" type="button" style="font-size:12px; padding:6px 10px;">
                     ${active ? '⏸ Suspend' : '▶ Activate'}
                   </button>
@@ -151,18 +158,22 @@ const csv = (r: any[]) => {
                 </div>
               </div>
             `;
-          }).join('') : '<p style="font-size:12.5px; color:var(--mu); padding:8px 0;">No field collectors added yet. Add a collector below to delegate daily routes.</p>'}
+          }).join('') : '<p style="font-size:12.5px; color:var(--mu); padding:8px 0;">No collection officers added yet. Create an Officer ID below to generate their personal field link.</p>'}
         </div>
 
         <details style="margin-top: 8px; padding-top: 10px; border-top: 1px dashed var(--card-border);">
           <summary style="font-size: 13.5px; font-weight: 700; color: var(--accent); cursor: pointer;">
-            ＋ Add & Authorize Field Collector
+            ＋ Create Collection Officer ID & Shareable Portal Link
           </summary>
           <div style="margin-top: 12px; display: grid; gap: 10px;">
-            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px;">
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px;">
               <div class="form-field">
-                <label for="st-name">Collector Full Name *</label>
+                <label for="st-name">Officer Full Name *</label>
                 <input id="st-name" placeholder="e.g. Suresh Field">
+              </div>
+              <div class="form-field">
+                <label for="st-code">Officer ID (Auto if blank)</label>
+                <input id="st-code" placeholder="e.g. OFF-01">
               </div>
               <div class="form-field">
                 <label for="st-phone">Mobile Phone *</label>
@@ -396,6 +407,7 @@ const csv = (r: any[]) => {
     document.getElementById('btn-add-staff')?.addEventListener('click', async () => {
       if (!curUser) return;
       const name = (document.getElementById('st-name') as HTMLInputElement).value.trim();
+      const customCode = (document.getElementById('st-code') as HTMLInputElement)?.value.trim();
       const phone = (document.getElementById('st-phone') as HTMLInputElement).value.trim();
       const email = (document.getElementById('st-email') as HTMLInputElement).value.trim();
       const pass = (document.getElementById('st-pass') as HTMLInputElement).value;
@@ -409,14 +421,49 @@ const csv = (r: any[]) => {
         can_view_ledger,
         can_delete: false,
         assigned_area: assigned_area || undefined,
-      });
+      }, customCode || undefined);
 
       if (!res.success) {
-        toast(res.error || 'Could not create collector', 'error');
+        toast(res.error || 'Could not create officer', 'error');
         return;
       }
-      toast(`Collector ${name} created & authorized!`, 'success');
+      toast(`Collection Officer ${name} (${res.user?.staff_code}) created!`, 'success');
       setTimeout(() => location.reload(), 400);
+    });
+
+    const buildOfficerShareUrl = (uid: string) => {
+      const st = userManager.getUsers().find(u => u.id === uid && u.workspace_id === ws.id);
+      const token = cloudSync.exportSyncBundle(ws.id);
+      const base = location.origin + location.pathname.replace(/[^/]*$/, 'officer.html');
+      const idParam = encodeURIComponent(st?.staff_code || st?.email || '');
+      const bizParam = encodeURIComponent(ws.name);
+      return { st, url: `${base}?id=${idParam}&biz=${bizParam}&sync=${encodeURIComponent(token)}` };
+    };
+
+    document.querySelectorAll<HTMLButtonElement>('[data-share-officer]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const uid = btn.dataset.shareOfficer;
+        if (!uid) return;
+        const { st, url } = buildOfficerShareUrl(uid);
+        try {
+          await navigator.clipboard.writeText(url);
+          toast(`Officer Link copied for ${st?.name || 'Officer'} (ID: ${st?.staff_code || st?.email})!`, 'success');
+        } catch {
+          prompt('Copy & share this Officer Portal link:', url);
+        }
+      });
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-wa-officer]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const uid = btn.dataset.waOfficer;
+        if (!uid) return;
+        const { st, url } = buildOfficerShareUrl(uid);
+        const msg = `Hello ${st?.name || 'Officer'}, open your Field Collection Officer Portal for ${ws.name}.\nOfficer ID: ${st?.staff_code || st?.email}\nPortal Link:\n${url}`;
+        const phoneDigits = (st?.phone || '').replace(/\D/g, '').slice(-10);
+        const waBase = phoneDigits.length >= 10 ? `https://wa.me/91${phoneDigits}?text=` : 'https://wa.me/?text=';
+        window.open(waBase + encodeURIComponent(msg), '_blank', 'noopener');
+      });
     });
 
     document.querySelectorAll<HTMLButtonElement>('[data-toggle-staff]').forEach(btn => {

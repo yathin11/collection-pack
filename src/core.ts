@@ -34,6 +34,7 @@ export const DEFAULT_COLLECTOR_PERMISSIONS: StaffPermissions = {
 export interface UserAccount {
   id: string;
   email: string;
+  staff_code?: string; // e.g. OFF-01 for Collection Officers
   name: string;
   phone?: string;
   business_name?: string;
@@ -46,6 +47,39 @@ export interface UserAccount {
   approved_by?: string | null;
   approved_at?: string | null;
   email_verified?: boolean;
+}
+
+export interface ShiftPoint {
+  lat: number;
+  lng: number;
+  at: string;
+  label?: string;
+}
+
+export interface FieldShift {
+  id: string;
+  workspace_id: string;
+  officer_id: string;
+  officer_name: string;
+  officer_code?: string;
+  shift_date: string;
+  status: 'active' | 'ended';
+  started_at: string;
+  start_place: string;
+  start_lat?: number;
+  start_lng?: number;
+  ended_at?: string;
+  end_place?: string;
+  end_lat?: number;
+  end_lng?: number;
+  waypoints: ShiftPoint[];
+  travelled_km: number;
+  manual_km?: number;
+  total_collected: number;
+  receipt_count: number;
+  cash_collected: number;
+  upi_collected: number;
+  bank_collected: number;
 }
 
 export function getUserPermissions(user?: UserAccount | null): StaffPermissions {
@@ -370,6 +404,7 @@ export const LS_KEYS = {
   LOANS: 'cm_loans',
   PAYMENTS: 'cm_payments',
   PLAN_DAYS: 'cm_plan_days',
+  SHIFTS: 'cm_shifts',
 };
 
 export function clearAllBrowserData(reload = true) {
@@ -385,6 +420,7 @@ export function clearAllBrowserData(reload = true) {
       'cm_loans',
       'cm_payments',
       'cm_plan_days',
+      'cm_shifts',
       'cm_theme',
       'cm_cloud_url',
       'cm_cloud_key',
@@ -701,6 +737,7 @@ export const cloudSync = {
       await client.from('cm_users').upsert({
         id: user.id,
         email: user.email.toLowerCase(),
+        staff_code: user.staff_code || null,
         name: user.name,
         phone: user.phone || '',
         business_name: user.business_name || '',
@@ -779,11 +816,12 @@ export const cloudSync = {
     const client = getSupabase();
     if (!client || !wsId) return false;
     try {
-      const [cRes, lRes, pRes, plRes] = await Promise.all([
+      const [cRes, lRes, pRes, plRes, shRes] = await Promise.all([
         client.from('customers').select('*').eq('org_id', wsId),
         client.from('loans').select('*').eq('org_id', wsId),
         client.from('payments').select('*').eq('org_id', wsId),
         client.from('plan_days').select('*').eq('org_id', wsId),
+        client.from('cm_shifts').select('*').eq('workspace_id', wsId),
       ]);
       if (cRes.data) {
         const rest = JSON.parse(localStorage.getItem(LS_KEYS.CUSTOMERS) || '[]').filter((x: any) => (x.workspace_id || x.org_id) !== wsId);
@@ -801,9 +839,23 @@ export const cloudSync = {
         const rest = JSON.parse(localStorage.getItem(LS_KEYS.PLAN_DAYS) || '[]').filter((x: any) => (x.workspace_id || x.org_id) !== wsId);
         localStorage.setItem(LS_KEYS.PLAN_DAYS, JSON.stringify([...rest, ...plRes.data.map((p: any) => ({ ...p, workspace_id: wsId }))]));
       }
+      if (shRes.data) {
+        const rest = JSON.parse(localStorage.getItem(LS_KEYS.SHIFTS) || '[]').filter((x: any) => x.workspace_id !== wsId);
+        localStorage.setItem(LS_KEYS.SHIFTS, JSON.stringify([...rest, ...shRes.data]));
+      }
       return true;
     } catch {
       return false;
+    }
+  },
+
+  async pushShift(shift: FieldShift) {
+    const client = getSupabase();
+    if (!client) return;
+    try {
+      await client.from('cm_shifts').upsert(shift);
+    } catch (e) {
+      console.warn('Cloud shift push skipped:', e);
     }
   },
 
@@ -818,13 +870,14 @@ export const cloudSync = {
       } catch { return []; }
     };
     const payload = {
-      v: 2,
+      v: 3,
       u: users,
       w: workspaces,
       c: filterByWs(LS_KEYS.CUSTOMERS),
       l: filterByWs(LS_KEYS.LOANS),
       p: filterByWs(LS_KEYS.PAYMENTS),
       d: filterByWs(LS_KEYS.PLAN_DAYS),
+      s: filterByWs(LS_KEYS.SHIFTS),
     };
     const json = JSON.stringify(payload);
     const bytes = new TextEncoder().encode(json);
@@ -856,6 +909,7 @@ export const cloudSync = {
       mergeList(LS_KEYS.LOANS, data.l || []);
       mergeList(LS_KEYS.PAYMENTS, data.p || []);
       mergeList(LS_KEYS.PLAN_DAYS, data.d || []);
+      mergeList(LS_KEYS.SHIFTS, data.s || []);
       return { ok: true, count: data.u.length };
     } catch {
       return { ok: false, count: 0 };
@@ -921,7 +975,8 @@ export const userManager = {
     email: string,
     phone: string,
     password: string,
-    permissions: StaffPermissions
+    permissions: StaffPermissions,
+    customStaffCode?: string
   ): Promise<{ success: boolean; user?: UserAccount; error?: string }> {
     const cleanEmail = email.trim().toLowerCase();
     if (!name.trim() || !cleanEmail || password.length < 6) {
@@ -935,10 +990,18 @@ export const userManager = {
       return { success: false, error: 'An account with this email already exists.' };
     }
 
+    const wsStaff = userManager.getWorkspaceStaff(ws.id);
+    const autoNum = String(wsStaff.length + 1).padStart(2, '0');
+    const staffCode = (customStaffCode || `OFF-${autoNum}`).trim().toUpperCase();
+    if (wsStaff.some(x => (x.staff_code || '').toUpperCase() === staffCode)) {
+      return { success: false, error: `Officer ID ${staffCode} already exists in this workspace.` };
+    }
+
     const passHash = await hashPassword(password);
     const collector: UserAccount = {
       id: uid(),
       email: cleanEmail,
+      staff_code: staffCode,
       name: name.trim(),
       phone: phone.trim(),
       business_name: ws.name,
@@ -1059,7 +1122,9 @@ export const userManager = {
     // Attempt cloud pull first so newly approved or cross-device accounts are immediately recognized
     await cloudSync.pullDirectory();
 
-    const user = userManager.getUsers().find(u => u.email.toLowerCase() === cleanEmail);
+    const user = userManager.getUsers().find(
+      u => u.email.toLowerCase() === cleanEmail || (u.staff_code || '').toLowerCase() === cleanEmail
+    );
     if (!user) {
       return { success: false, error: 'No account found on this device or cloud. Request access or sync from your primary device.' };
     }
@@ -1449,6 +1514,172 @@ export const db = {
 };
 
 // -------------------------------------------------------------
+// Field Collection Shift & Distance Tracker Engine
+// -------------------------------------------------------------
+export function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = (v: number) => (v * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+export function calcRouteKm(points: ShiftPoint[]): number {
+  if (!Array.isArray(points) || points.length < 2) return 0;
+  let total = 0;
+  for (let i = 1; i < points.length; i++) {
+    total += haversineKm(points[i - 1].lat, points[i - 1].lng, points[i].lat, points[i].lng);
+  }
+  return Math.round(total * 100) / 100;
+}
+
+export function captureBrowserLocation(): Promise<{ lat: number; lng: number } | null> {
+  return new Promise(resolve => {
+    if (!navigator.geolocation) {
+      resolve(null);
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      pos => resolve({ lat: Number(pos.coords.latitude.toFixed(6)), lng: Number(pos.coords.longitude.toFixed(6)) }),
+      () => resolve(null),
+      { enableHighAccuracy: true, timeout: 7000, maximumAge: 15000 }
+    );
+  });
+}
+
+export const shiftManager = {
+  getShifts(workspaceId?: string): FieldShift[] {
+    try {
+      const all: FieldShift[] = JSON.parse(localStorage.getItem(LS_KEYS.SHIFTS) || '[]');
+      const wsId = workspaceId || db.getCurrentWorkspace()?.id;
+      return wsId ? all.filter(s => s.workspace_id === wsId) : [];
+    } catch {
+      return [];
+    }
+  },
+
+  saveShift(shift: FieldShift): FieldShift {
+    const all: FieldShift[] = (() => {
+      try { return JSON.parse(localStorage.getItem(LS_KEYS.SHIFTS) || '[]'); } catch { return []; }
+    })();
+    const idx = all.findIndex(s => s.id === shift.id);
+    if (idx >= 0) all[idx] = shift;
+    else all.push(shift);
+    localStorage.setItem(LS_KEYS.SHIFTS, JSON.stringify(all));
+    cloudSync.pushShift(shift);
+    return shift;
+  },
+
+  getActiveShift(officerId?: string, onDate: string = today()): FieldShift | null {
+    const uidTarget = officerId || userManager.getCurrentUser()?.id;
+    if (!uidTarget) return null;
+    const shifts = shiftManager.getShifts();
+    return shifts.find(s => s.officer_id === uidTarget && s.shift_date === onDate && s.status === 'active') || null;
+  },
+
+  getTodayShifts(onDate: string = today()): FieldShift[] {
+    return shiftManager.getShifts().filter(s => s.shift_date === onDate);
+  },
+
+  startShift(user: UserAccount, startPlace: string, coords?: { lat: number; lng: number } | null, onDate: string = today()): FieldShift {
+    const wsId = db.getCurrentWorkspace()?.id || user.workspace_id || '';
+    const existing = shiftManager.getActiveShift(user.id, onDate);
+    if (existing) return existing;
+
+    const nowIso = new Date().toISOString();
+    const waypoints: ShiftPoint[] = coords
+      ? [{ lat: coords.lat, lng: coords.lng, at: nowIso, label: startPlace.trim() || 'Start' }]
+      : [];
+
+    const shift: FieldShift = {
+      id: 'sh_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      workspace_id: wsId,
+      officer_id: user.id,
+      officer_name: user.name,
+      officer_code: user.staff_code || '',
+      shift_date: onDate,
+      status: 'active',
+      started_at: nowIso,
+      start_place: startPlace.trim() || (coords ? `${coords.lat}, ${coords.lng}` : 'Starting Point'),
+      start_lat: coords?.lat,
+      start_lng: coords?.lng,
+      waypoints,
+      travelled_km: 0,
+      total_collected: 0,
+      receipt_count: 0,
+      cash_collected: 0,
+      upi_collected: 0,
+      bank_collected: 0,
+    };
+    return shiftManager.saveShift(shift);
+  },
+
+  addWaypoint(shiftId: string, lat: number, lng: number, label = 'Stop') {
+    const shift = shiftManager.getShifts().find(s => s.id === shiftId);
+    if (!shift || shift.status !== 'active') return;
+    const last = shift.waypoints[shift.waypoints.length - 1];
+    if (last && haversineKm(last.lat, last.lng, lat, lng) < 0.02) return; // ignore < 20m jitter
+    shift.waypoints.push({ lat, lng, at: new Date().toISOString(), label });
+    shift.travelled_km = calcRouteKm(shift.waypoints);
+    shiftManager.saveShift(shift);
+  },
+
+  recordPaymentToActiveShift(
+    amount: number,
+    payMode: PaymentMode,
+    onDate: string = today(),
+    coords?: { lat: number; lng: number } | null,
+    label?: string
+  ) {
+    const user = userManager.getCurrentUser();
+    if (!user) return;
+    const active = shiftManager.getActiveShift(user.id, onDate);
+    if (!active) return;
+
+    active.total_collected = Number(active.total_collected || 0) + Number(amount || 0);
+    active.receipt_count = Number(active.receipt_count || 0) + 1;
+    if (payMode === 'upi') active.upi_collected = Number(active.upi_collected || 0) + Number(amount || 0);
+    else if (payMode === 'bank') active.bank_collected = Number(active.bank_collected || 0) + Number(amount || 0);
+    else active.cash_collected = Number(active.cash_collected || 0) + Number(amount || 0);
+
+    if (coords) {
+      const last = active.waypoints[active.waypoints.length - 1];
+      if (!last || haversineKm(last.lat, last.lng, coords.lat, coords.lng) >= 0.02) {
+        active.waypoints.push({ lat: coords.lat, lng: coords.lng, at: new Date().toISOString(), label: label || 'Collection Stop' });
+      }
+    }
+    active.travelled_km = calcRouteKm(active.waypoints);
+    shiftManager.saveShift(active);
+  },
+
+  endShift(
+    shiftId: string,
+    endPlace: string,
+    coords?: { lat: number; lng: number } | null,
+    manualKm?: number
+  ): FieldShift | null {
+    const shift = shiftManager.getShifts().find(s => s.id === shiftId);
+    if (!shift) return null;
+    const nowIso = new Date().toISOString();
+    if (coords) {
+      shift.waypoints.push({ lat: coords.lat, lng: coords.lng, at: nowIso, label: endPlace.trim() || 'End' });
+      shift.end_lat = coords.lat;
+      shift.end_lng = coords.lng;
+    }
+    const gpsKm = calcRouteKm(shift.waypoints);
+    shift.travelled_km = typeof manualKm === 'number' && manualKm > 0 ? Math.round(manualKm * 100) / 100 : gpsKm;
+    if (typeof manualKm === 'number' && manualKm > 0) shift.manual_km = manualKm;
+    shift.end_place = endPlace.trim() || (coords ? `${coords.lat}, ${coords.lng}` : 'End Point');
+    shift.ended_at = nowIso;
+    shift.status = 'ended';
+    return shiftManager.saveShift(shift);
+  },
+};
+
+// -------------------------------------------------------------
 // Excel Multi-Sheet SpreadsheetML Generator
 // -------------------------------------------------------------
 export function generateExcelWorkbook(
@@ -1753,8 +1984,8 @@ export async function boot(): Promise<Workspace> {
 
   const here = (location.pathname.split('/').pop() || 'index').replace('.html', '') || 'index';
 
-  // If on index or login, do not redirect
-  if (here === 'index' || here === 'login') {
+  // If on index, login, or officer portal, do not redirect
+  if (here === 'index' || here === 'login' || here === 'officer') {
     return { id: '', name: 'Gateway', owner_id: '', owner_email: '', daily_on: true, weekly_on: true, currency: 'INR', created_at: '', cloud_sync: false };
   }
 
@@ -1815,10 +2046,17 @@ export async function boot(): Promise<Workspace> {
   // Sync latest workspace records from cloud if configured
   await cloudSync.pullWorkspaceData(ws.id);
 
-  // 7. Role-Based Route Authorization Guard
+  // 7. Role-Based Route Authorization Guard & Dedicated Officer Field UI
   const perms = getUserPermissions(user);
-  if (user.role === 'collector') {
+  const isOfficer = user.role === 'collector';
+  document.body.classList.toggle('officer-ui', isOfficer);
+
+  if (isOfficer) {
     if (here === 'ledger' && !perms.can_view_ledger) {
+      location.href = 'today.html';
+      return ws;
+    }
+    if (here === 'dashboard') {
       location.href = 'today.html';
       return ws;
     }
@@ -1831,14 +2069,19 @@ export async function boot(): Promise<Workspace> {
   }
 
   const allowedNav = NAV_ITEMS.filter(([h]) => {
-    if (user.role === 'collector' && h === 'ledger' && !perms.can_view_ledger) return false;
+    if (isOfficer) {
+      if (h === 'dashboard') return false;
+      if (h === 'ledger' && !perms.can_view_ledger) return false;
+    }
     return true;
-  });
+  }).map(([h, title]) => [h, isOfficer && h === 'settings' ? 'Security' : title] as [string, string]);
 
   // Render Top Header (Strictly Client Business UI — Zero Platform Admin Exposure)
   const hh = here === 'plan' ? 'today' : here;
   const isCloud = ws.cloud_sync || !!getSupabase();
-  const roleLabel = user.role === 'owner' ? '👔 Business Admin' : '🧑‍💼 Collector';
+  const roleLabel = user.role === 'owner'
+    ? '👔 Business Admin'
+    : `🧑‍💼 Officer${user.staff_code ? ' · ' + user.staff_code : ''}`;
   const dateStr = new Date().toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
 
   document.querySelector('header.top-header')?.remove();
@@ -1913,11 +2156,12 @@ export async function boot(): Promise<Workspace> {
 
   document.getElementById('btn-top-logout')?.addEventListener('click', async () => {
     biometricAuth.unlockApp();
+    const wasOfficer = user.role === 'collector';
     userManager.setCurrentUser(null);
     const client = getSupabase();
     if (client) { try { await client.auth.signOut(); } catch {} }
     toast('Signed out from workspace', 'info');
-    setTimeout(() => location.href = 'index.html', 300);
+    setTimeout(() => location.href = wasOfficer ? 'officer.html' : 'index.html', 300);
   });
 
   return ws;
@@ -2116,6 +2360,20 @@ export async function pay(
   const client = getSupabase();
 
   const saved = db.addPayment(loan_id, amount, on, notes, pay_mode, pay_type);
+
+  // Attribute collection to active shift & update GPS distance waypoint if available
+  let stopCoords: { lat: number; lng: number } | null = null;
+  const loan = db.getLoans().find(l => l.id === loan_id);
+  const cust = loan ? db.getCustomers().find(c => c.id === loan.customer_id) : null;
+  const custCoordMatch = (cust?.loc || '').match(/(-?\d{1,3}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/);
+  if (custCoordMatch) {
+    stopCoords = { lat: parseFloat(custCoordMatch[1]), lng: parseFloat(custCoordMatch[2]) };
+  }
+  shiftManager.recordPaymentToActiveShift(amount, pay_mode, on, stopCoords, cust?.name || 'Collection Stop');
+  captureBrowserLocation().then(livePos => {
+    const active = shiftManager.getActiveShift(undefined, on);
+    if (livePos && active) shiftManager.addWaypoint(active.id, livePos.lat, livePos.lng, cust?.name || 'Live Stop');
+  }).catch(() => {});
 
   if (ws?.cloud_sync && client) {
     try {
