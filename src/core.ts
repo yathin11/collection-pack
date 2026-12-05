@@ -7,6 +7,30 @@ import './style.css';
 export type UserRole = 'admin' | 'owner' | 'collector';
 export type UserStatus = 'pending' | 'approved' | 'rejected';
 
+export interface StaffPermissions {
+  can_collect: boolean;
+  can_add_customer: boolean;
+  can_view_ledger: boolean;
+  can_delete: boolean;
+  assigned_area?: string;
+}
+
+export const DEFAULT_OWNER_PERMISSIONS: StaffPermissions = {
+  can_collect: true,
+  can_add_customer: true,
+  can_view_ledger: true,
+  can_delete: true,
+  assigned_area: '',
+};
+
+export const DEFAULT_COLLECTOR_PERMISSIONS: StaffPermissions = {
+  can_collect: true,
+  can_add_customer: true,
+  can_view_ledger: true,
+  can_delete: false,
+  assigned_area: '',
+};
+
 export interface UserAccount {
   id: string;
   email: string;
@@ -17,10 +41,21 @@ export interface UserAccount {
   role: UserRole;
   status: UserStatus;
   workspace_id: string | null;
+  permissions?: StaffPermissions;
   created_at: string;
   approved_by?: string | null;
   approved_at?: string | null;
   email_verified?: boolean;
+}
+
+export function getUserPermissions(user?: UserAccount | null): StaffPermissions {
+  if (!user) return DEFAULT_COLLECTOR_PERMISSIONS;
+  if (user.role === 'owner' || user.role === 'admin') return DEFAULT_OWNER_PERMISSIONS;
+  return {
+    ...DEFAULT_COLLECTOR_PERMISSIONS,
+    ...(user.permissions || {}),
+    can_delete: false, // Collectors can never delete loans/records
+  };
 }
 
 export interface Workspace {
@@ -103,6 +138,7 @@ export interface Payment {
   pay_mode?: PaymentMode;
   pay_type?: PaymentType;
   by_user?: string;
+  collected_by_name?: string;
   notes?: string;
   created_at?: string;
 }
@@ -139,16 +175,68 @@ export const DEFAULT_ADMIN_EMAIL = SUPER_ADMIN_EMAIL;
 // Cryptographic SHA-256 digest of super admin master password (plain text never exposed)
 const ADMIN_PASS_HASH = '42b3fd8795789a5bd0a373448e269ba32cc0fd92c10d1de3b3ed13c501272cb3';
 
+// Compact pure-JS SHA-256 fallback when crypto.subtle is unavailable (e.g., HTTP LAN on mobile)
+function sha256Fallback(ascii: string): string {
+  const rightRotate = (value: number, amount: number) => (value >>> amount) | (value << (32 - amount));
+  const mathPow = Math.pow;
+  const maxWord = mathPow(2, 32);
+  let result = '';
+  const words: number[] = [];
+  const bytes = new TextEncoder().encode(ascii);
+  const asciiBitLength = bytes.length * 8;
+  const hash: number[] = [];
+  const k: number[] = [];
+  let primeCounter = 0;
+  const isComposite: Record<number, number> = {};
+  for (let candidate = 2; primeCounter < 64; candidate++) {
+    if (!isComposite[candidate]) {
+      for (let i = 0; i < 313; i += candidate) isComposite[i] = candidate;
+      hash[primeCounter] = (mathPow(candidate, 0.5) * maxWord) | 0;
+      k[primeCounter++] = (mathPow(candidate, 1 / 3) * maxWord) | 0;
+    }
+  }
+  const msg = new Uint8Array(bytes.length + 1 + ((64 - ((bytes.length + 9) % 64)) % 64) + 8);
+  msg.set(bytes);
+  msg[bytes.length] = 0x80;
+  const dv = new DataView(msg.buffer);
+  dv.setUint32(msg.length - 8, Math.floor(asciiBitLength / maxWord), false);
+  dv.setUint32(msg.length - 4, asciiBitLength >>> 0, false);
+  for (let j = 0; j < msg.length; j += 64) {
+    for (let i = 0; i < 16; i++) words[i] = dv.getUint32(j + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = rightRotate(words[i - 15], 7) ^ rightRotate(words[i - 15], 18) ^ (words[i - 15] >>> 3);
+      const s1 = rightRotate(words[i - 2], 17) ^ rightRotate(words[i - 2], 19) ^ (words[i - 2] >>> 10);
+      words[i] = (words[i - 16] + s0 + words[i - 7] + s1) | 0;
+    }
+    let [a, b, c, d, e, f, g, h] = hash;
+    for (let i = 0; i < 64; i++) {
+      const S1 = rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + k[i] + words[i]) | 0;
+      const S0 = rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) | 0;
+      h = g; g = f; f = e; e = (d + temp1) | 0;
+      d = c; c = b; b = a; a = (temp1 + temp2) | 0;
+    }
+    const vals = [a, b, c, d, e, f, g, h];
+    for (let i = 0; i < 8; i++) hash[i] = (hash[i] + vals[i]) | 0;
+  }
+  for (let i = 0; i < 8; i++) result += (hash[i] >>> 0).toString(16).padStart(8, '0');
+  return result;
+}
+
 export async function hashPassword(input: string): Promise<string> {
   if (!input) return '';
   try {
-    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
-    return Array.from(new Uint8Array(buf))
-      .map(b => b.toString(16).padStart(2, '0'))
-      .join('');
-  } catch {
-    return '';
-  }
+    if (typeof crypto !== 'undefined' && crypto.subtle) {
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+      return Array.from(new Uint8Array(buf))
+        .map(b => b.toString(16).padStart(2, '0'))
+        .join('');
+    }
+  } catch {}
+  return sha256Fallback(input);
 }
 
 export async function verifyAdminPassword(input: string): Promise<boolean> {
@@ -174,12 +262,12 @@ export const getStoredCloudConfig = () => {
   };
 };
 
+let _sb: SupabaseClient | null = null;
 export const setStoredCloudConfig = (url: string, key: string) => {
   localStorage.setItem('cm_cloud_url', url.trim());
   localStorage.setItem('cm_cloud_key', key.trim());
+  _sb = null;
 };
-
-let _sb: SupabaseClient | null = null;
 export function getSupabase(): SupabaseClient | null {
   if (_sb) return _sb;
   const cfg = getStoredCloudConfig();
@@ -195,6 +283,7 @@ export function getSupabase(): SupabaseClient | null {
   }
   return null;
 }
+export const isCloudEnabled = (): boolean => !!getSupabase();
 export const sb = getSupabase() || createClient('https://mock-local.supabase.co', 'mock-key', { auth: { persistSession: false } });
 
 // -------------------------------------------------------------
@@ -403,11 +492,382 @@ export const authSession = {
 };
 
 // -------------------------------------------------------------
+// Biometric Authentication (WebAuthn Face ID / Fingerprint) & Quick PIN
+// -------------------------------------------------------------
+const BIO_STORAGE_KEY = 'cm_biometric_creds';
+const PIN_STORAGE_KEY = 'cm_quick_pins';
+const APP_LOCK_KEY = 'cm_app_locked';
+
+function bufToB64Url(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let str = '';
+  for (let i = 0; i < bytes.length; i++) str += String.fromCharCode(bytes[i]);
+  return btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function b64UrlToBuf(b64: string): Uint8Array {
+  const pad = b64.length % 4 ? '='.repeat(4 - (b64.length % 4)) : '';
+  const bin = atob((b64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return arr;
+}
+
+export interface BiometricRecord {
+  email: string;
+  userId: string;
+  name: string;
+  role: UserRole;
+  credId: string;
+  enrolledAt: string;
+}
+
+export const biometricAuth = {
+  async isSupported(): Promise<boolean> {
+    try {
+      if (typeof window === 'undefined' || !window.PublicKeyCredential) return false;
+      if (typeof PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable !== 'function') return true;
+      return await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+    } catch {
+      return false;
+    }
+  },
+
+  getEnrolledRecords(): BiometricRecord[] {
+    try {
+      return JSON.parse(localStorage.getItem(BIO_STORAGE_KEY) || '[]');
+    } catch {
+      return [];
+    }
+  },
+
+  hasEnrolledForEmail(email?: string): boolean {
+    const recs = biometricAuth.getEnrolledRecords();
+    if (!email) return recs.length > 0;
+    return recs.some(r => r.email.toLowerCase() === email.trim().toLowerCase());
+  },
+
+  async enroll(user: UserAccount): Promise<{ success: boolean; error?: string }> {
+    try {
+      const supported = await biometricAuth.isSupported();
+      if (!supported) {
+        return { success: false, error: 'Face ID / Fingerprint requires HTTPS and a biometric-capable device.' };
+      }
+      const challenge = crypto.getRandomValues(new Uint8Array(32));
+      const userIdBytes = new TextEncoder().encode(user.id);
+      const cred = (await navigator.credentials.create({
+        publicKey: {
+          challenge,
+          rp: { name: 'Collection Manager', id: location.hostname },
+          user: {
+            id: userIdBytes,
+            name: user.email.toLowerCase(),
+            displayName: user.name || user.email,
+          },
+          pubKeyCredParams: [
+            { alg: -7, type: 'public-key' },
+            { alg: -257, type: 'public-key' },
+          ],
+          authenticatorSelection: {
+            authenticatorAttachment: 'platform',
+            userVerification: 'required',
+            residentKey: 'preferred',
+          },
+          timeout: 60000,
+        },
+      })) as PublicKeyCredential | null;
+
+      if (!cred) return { success: false, error: 'Biometric enrollment cancelled.' };
+
+      const recs = biometricAuth.getEnrolledRecords().filter(r => r.email.toLowerCase() !== user.email.toLowerCase());
+      recs.push({
+        email: user.email.toLowerCase(),
+        userId: user.id,
+        name: user.name,
+        role: user.role,
+        credId: bufToB64Url(cred.rawId),
+        enrolledAt: new Date().toISOString(),
+      });
+      localStorage.setItem(BIO_STORAGE_KEY, JSON.stringify(recs));
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Biometric setup cancelled or unavailable.' };
+    }
+  },
+
+  removeEnrollment(email: string) {
+    const recs = biometricAuth.getEnrolledRecords().filter(r => r.email.toLowerCase() !== email.toLowerCase());
+    localStorage.setItem(BIO_STORAGE_KEY, JSON.stringify(recs));
+  },
+
+  async authenticate(preferredEmail?: string): Promise<{ success: boolean; user?: UserAccount; error?: string }> {
+    try {
+      const recs = biometricAuth.getEnrolledRecords();
+      if (!recs.length) {
+        return { success: false, error: 'No Face ID / Fingerprint enrolled on this device yet.' };
+      }
+      const targetRecs = preferredEmail
+        ? recs.filter(r => r.email.toLowerCase() === preferredEmail.trim().toLowerCase())
+        : recs;
+      const allowList = (targetRecs.length ? targetRecs : recs).map(r => ({
+        id: b64UrlToBuf(r.credId) as BufferSource,
+        type: 'public-key' as const,
+        transports: ['internal' as AuthenticatorTransport],
+      }));
+
+      const challenge = crypto.getRandomValues(new Uint8Array(32));
+      const assertion = (await navigator.credentials.get({
+        publicKey: {
+          challenge,
+          rpId: location.hostname,
+          allowCredentials: allowList,
+          userVerification: 'required',
+          timeout: 60000,
+        },
+      })) as PublicKeyCredential | null;
+
+      if (!assertion) return { success: false, error: 'Biometric verification cancelled.' };
+
+      const matchedId = bufToB64Url(assertion.rawId);
+      const matched = recs.find(r => r.credId === matchedId) || targetRecs[0] || recs[0];
+      const user = userManager.getUsers().find(u => u.id === matched.userId || u.email.toLowerCase() === matched.email.toLowerCase());
+
+      if (!user) return { success: false, error: 'Account directory not found on this device. Please sign in with email & password.' };
+      if (user.status !== 'approved') return { success: false, error: 'Account is currently pending or suspended.' };
+
+      authSession.startSession(user);
+      localStorage.removeItem(APP_LOCK_KEY);
+      return { success: true, user };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Face ID / Fingerprint verification failed.' };
+    }
+  },
+
+  // 4-Digit Device PIN Lock fallback
+  async setPin(userId: string, pin: string): Promise<boolean> {
+    if (!/^\d{4}$/.test(pin)) return false;
+    const hash = await hashPassword(userId + ':' + pin);
+    const map = JSON.parse(localStorage.getItem(PIN_STORAGE_KEY) || '{}');
+    map[userId] = hash;
+    localStorage.setItem(PIN_STORAGE_KEY, JSON.stringify(map));
+    return true;
+  },
+
+  hasPin(userId: string): boolean {
+    try {
+      const map = JSON.parse(localStorage.getItem(PIN_STORAGE_KEY) || '{}');
+      return !!map[userId];
+    } catch { return false; }
+  },
+
+  removePin(userId: string) {
+    try {
+      const map = JSON.parse(localStorage.getItem(PIN_STORAGE_KEY) || '{}');
+      delete map[userId];
+      localStorage.setItem(PIN_STORAGE_KEY, JSON.stringify(map));
+    } catch {}
+  },
+
+  async verifyPin(userId: string, pin: string): Promise<boolean> {
+    try {
+      const map = JSON.parse(localStorage.getItem(PIN_STORAGE_KEY) || '{}');
+      if (!map[userId]) return false;
+      const hash = await hashPassword(userId + ':' + pin);
+      return hash === map[userId];
+    } catch { return false; }
+  },
+
+  lockApp() {
+    localStorage.setItem(APP_LOCK_KEY, '1');
+  },
+
+  isAppLocked(): boolean {
+    return localStorage.getItem(APP_LOCK_KEY) === '1';
+  },
+
+  unlockApp() {
+    localStorage.removeItem(APP_LOCK_KEY);
+  },
+};
+
+// -------------------------------------------------------------
+// Multi-Device Cloud & Device-Sync Engine
+// -------------------------------------------------------------
+export const cloudSync = {
+  async pushUser(user: UserAccount) {
+    const client = getSupabase();
+    if (!client) return;
+    try {
+      await client.from('cm_users').upsert({
+        id: user.id,
+        email: user.email.toLowerCase(),
+        name: user.name,
+        phone: user.phone || '',
+        business_name: user.business_name || '',
+        password_hash: user.password_hash || '',
+        role: user.role,
+        status: user.status,
+        workspace_id: user.workspace_id,
+        permissions: user.permissions || null,
+        created_at: user.created_at,
+        approved_by: user.approved_by || null,
+        approved_at: user.approved_at || null,
+        email_verified: !!user.email_verified,
+      });
+    } catch (e) {
+      console.warn('Cloud user push skipped:', e);
+    }
+  },
+
+  async deleteUser(userId: string) {
+    const client = getSupabase();
+    if (!client) return;
+    try { await client.from('cm_users').delete().eq('id', userId); } catch {}
+  },
+
+  async pushWorkspace(ws: Workspace) {
+    const client = getSupabase();
+    if (!client) return;
+    try {
+      await client.from('cm_workspaces').upsert({
+        id: ws.id,
+        name: ws.name,
+        owner_id: ws.owner_id,
+        owner_email: ws.owner_email,
+        daily_on: ws.daily_on,
+        weekly_on: ws.weekly_on,
+        currency: ws.currency || 'INR',
+        created_at: ws.created_at,
+        cloud_sync: true,
+      });
+    } catch (e) {
+      console.warn('Cloud workspace push skipped:', e);
+    }
+  },
+
+  async pullDirectory(): Promise<boolean> {
+    const client = getSupabase();
+    if (!client) return false;
+    try {
+      const [uRes, wRes] = await Promise.all([
+        client.from('cm_users').select('*'),
+        client.from('cm_workspaces').select('*'),
+      ]);
+      if (uRes.data && Array.isArray(uRes.data)) {
+        const localUsers = userManager.getUsers();
+        const mergedMap = new Map<string, UserAccount>(localUsers.map(u => [u.id, u]));
+        uRes.data.forEach((ru: any) => {
+          if (ru.role !== 'admin' && (ru.email || '').toLowerCase() !== SUPER_ADMIN_EMAIL.toLowerCase()) {
+            mergedMap.set(ru.id, ru as UserAccount);
+          }
+        });
+        localStorage.setItem(LS_KEYS.USERS_DIRECTORY, JSON.stringify(Array.from(mergedMap.values())));
+      }
+      if (wRes.data && Array.isArray(wRes.data)) {
+        const localWs = db.getWorkspaces();
+        const wsMap = new Map<string, Workspace>(localWs.map(w => [w.id, w]));
+        wRes.data.forEach((rw: any) => wsMap.set(rw.id, rw as Workspace));
+        localStorage.setItem(LS_KEYS.WORKSPACES, JSON.stringify(Array.from(wsMap.values())));
+      }
+      return !uRes.error;
+    } catch {
+      return false;
+    }
+  },
+
+  async pullWorkspaceData(wsId: string): Promise<boolean> {
+    const client = getSupabase();
+    if (!client || !wsId) return false;
+    try {
+      const [cRes, lRes, pRes, plRes] = await Promise.all([
+        client.from('customers').select('*').eq('org_id', wsId),
+        client.from('loans').select('*').eq('org_id', wsId),
+        client.from('payments').select('*').eq('org_id', wsId),
+        client.from('plan_days').select('*').eq('org_id', wsId),
+      ]);
+      if (cRes.data) {
+        const rest = JSON.parse(localStorage.getItem(LS_KEYS.CUSTOMERS) || '[]').filter((x: any) => (x.workspace_id || x.org_id) !== wsId);
+        localStorage.setItem(LS_KEYS.CUSTOMERS, JSON.stringify([...rest, ...cRes.data.map((c: any) => ({ ...c, workspace_id: wsId }))]));
+      }
+      if (lRes.data) {
+        const rest = JSON.parse(localStorage.getItem(LS_KEYS.LOANS) || '[]').filter((x: any) => (x.workspace_id || x.org_id) !== wsId);
+        localStorage.setItem(LS_KEYS.LOANS, JSON.stringify([...rest, ...lRes.data.map((l: any) => ({ ...l, workspace_id: wsId }))]));
+      }
+      if (pRes.data) {
+        const rest = JSON.parse(localStorage.getItem(LS_KEYS.PAYMENTS) || '[]').filter((x: any) => (x.workspace_id || x.org_id) !== wsId);
+        localStorage.setItem(LS_KEYS.PAYMENTS, JSON.stringify([...rest, ...pRes.data.map((p: any) => ({ ...p, workspace_id: wsId }))]));
+      }
+      if (plRes.data) {
+        const rest = JSON.parse(localStorage.getItem(LS_KEYS.PLAN_DAYS) || '[]').filter((x: any) => (x.workspace_id || x.org_id) !== wsId);
+        localStorage.setItem(LS_KEYS.PLAN_DAYS, JSON.stringify([...rest, ...plRes.data.map((p: any) => ({ ...p, workspace_id: wsId }))]));
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  },
+
+  // Zero-Config Portable Sync Link (Laptop -> Phone instant transfer even without Supabase)
+  exportSyncBundle(onlyWsId?: string): string {
+    const users = userManager.getUsers().filter(u => !onlyWsId || u.workspace_id === onlyWsId);
+    const workspaces = db.getWorkspaces().filter(w => !onlyWsId || w.id === onlyWsId);
+    const wsIds = new Set(workspaces.map(w => w.id));
+    const filterByWs = (key: string) => {
+      try {
+        return JSON.parse(localStorage.getItem(key) || '[]').filter((x: any) => !onlyWsId || wsIds.has(x.workspace_id || x.org_id));
+      } catch { return []; }
+    };
+    const payload = {
+      v: 2,
+      u: users,
+      w: workspaces,
+      c: filterByWs(LS_KEYS.CUSTOMERS),
+      l: filterByWs(LS_KEYS.LOANS),
+      p: filterByWs(LS_KEYS.PAYMENTS),
+      d: filterByWs(LS_KEYS.PLAN_DAYS),
+    };
+    const json = JSON.stringify(payload);
+    const bytes = new TextEncoder().encode(json);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  },
+
+  importSyncBundle(token: string): { ok: boolean; count: number } {
+    try {
+      const pad = token.length % 4 ? '='.repeat(4 - (token.length % 4)) : '';
+      const bin = atob((token + pad).replace(/-/g, '+').replace(/_/g, '/'));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const data = JSON.parse(new TextDecoder().decode(bytes));
+      if (!data || !Array.isArray(data.u)) return { ok: false, count: 0 };
+
+      const mergeList = (key: string, incoming: any[]) => {
+        if (!Array.isArray(incoming) || !incoming.length) return;
+        const cur = JSON.parse(localStorage.getItem(key) || '[]');
+        const map = new Map(cur.map((item: any) => [item.id, item]));
+        incoming.forEach(item => map.set(item.id, item));
+        localStorage.setItem(key, JSON.stringify(Array.from(map.values())));
+      };
+
+      mergeList(LS_KEYS.USERS_DIRECTORY, data.u);
+      mergeList(LS_KEYS.WORKSPACES, data.w || []);
+      mergeList(LS_KEYS.CUSTOMERS, data.c || []);
+      mergeList(LS_KEYS.LOANS, data.l || []);
+      mergeList(LS_KEYS.PAYMENTS, data.p || []);
+      mergeList(LS_KEYS.PLAN_DAYS, data.d || []);
+      return { ok: true, count: data.u.length };
+    } catch {
+      return { ok: false, count: 0 };
+    }
+  },
+};
+
+// -------------------------------------------------------------
 // User Management & Permissions Engine
 // -------------------------------------------------------------
 export const userManager = {
   getCurrentUser(): UserAccount | null {
-    // Only return user if actively authenticated in current session
     const sess = authSession.getActiveSession();
     if (!sess) return null;
     const raw = localStorage.getItem(LS_KEYS.CURRENT_USER);
@@ -429,9 +889,12 @@ export const userManager = {
     if (!raw) return [];
     try {
       const list: UserAccount[] = JSON.parse(raw);
-      // Strictly store/return only client accounts in USERS_DIRECTORY (never persist admin account here)
       return list.filter(u => u.role !== 'admin' && u.email.toLowerCase() !== SUPER_ADMIN_EMAIL.toLowerCase());
     } catch { return []; }
+  },
+
+  getWorkspaceStaff(wsId: string): UserAccount[] {
+    return userManager.getUsers().filter(u => u.workspace_id === wsId && u.role === 'collector');
   },
 
   saveUser(u: UserAccount): UserAccount {
@@ -441,12 +904,56 @@ export const userManager = {
     if (idx >= 0) {
       list[idx] = { ...list[idx], ...u };
       localStorage.setItem(LS_KEYS.USERS_DIRECTORY, JSON.stringify(list));
+      cloudSync.pushUser(list[idx]);
       return list[idx];
     } else {
       list.push(u);
       localStorage.setItem(LS_KEYS.USERS_DIRECTORY, JSON.stringify(list));
+      cloudSync.pushUser(u);
       return u;
     }
+  },
+
+  async createStaffCollector(
+    ownerUser: UserAccount,
+    ws: Workspace,
+    name: string,
+    email: string,
+    phone: string,
+    password: string,
+    permissions: StaffPermissions
+  ): Promise<{ success: boolean; user?: UserAccount; error?: string }> {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!name.trim() || !cleanEmail || password.length < 6) {
+      return { success: false, error: 'Name, valid email, and password (min 6 chars) are required.' };
+    }
+    if (cleanEmail === SUPER_ADMIN_EMAIL.toLowerCase()) {
+      return { success: false, error: 'Please use a valid staff email address.' };
+    }
+    const existing = userManager.getUsers().find(x => x.email.toLowerCase() === cleanEmail);
+    if (existing) {
+      return { success: false, error: 'An account with this email already exists.' };
+    }
+
+    const passHash = await hashPassword(password);
+    const collector: UserAccount = {
+      id: uid(),
+      email: cleanEmail,
+      name: name.trim(),
+      phone: phone.trim(),
+      business_name: ws.name,
+      password_hash: passHash,
+      role: 'collector',
+      status: 'approved',
+      workspace_id: ws.id,
+      permissions: { ...permissions, can_delete: false },
+      created_at: new Date().toISOString(),
+      approved_by: ownerUser.id,
+      approved_at: new Date().toISOString(),
+      email_verified: true,
+    };
+    const saved = userManager.saveUser(collector);
+    return { success: true, user: saved };
   },
 
   approveUser(userId: string, adminId = 'platform_admin'): boolean {
@@ -458,8 +965,7 @@ export const userManager = {
     user.approved_at = new Date().toISOString();
     user.email_verified = true;
 
-    // Auto-create their clean business workspace if business name was requested
-    if (user.business_name && !user.workspace_id) {
+    if (user.business_name && !user.workspace_id && user.role === 'owner') {
       const existingWs = db.getWorkspaces().find(w => w.owner_id === user.id);
       if (!existingWs) {
         const ws = db.createFreshWorkspace(user.business_name, user.id, user.email);
@@ -468,6 +974,7 @@ export const userManager = {
     }
 
     localStorage.setItem(LS_KEYS.USERS_DIRECTORY, JSON.stringify(list));
+    cloudSync.pushUser(user);
 
     const sess = authSession.getActiveSession();
     if (sess && sess.userId === userId) {
@@ -485,6 +992,7 @@ export const userManager = {
     if (!user) return false;
     user.status = 'rejected';
     localStorage.setItem(LS_KEYS.USERS_DIRECTORY, JSON.stringify(list));
+    cloudSync.pushUser(user);
     return true;
   },
 
@@ -492,7 +1000,8 @@ export const userManager = {
     const target = userManager.getUsers().find(x => x.id === userId);
     const list = userManager.getUsers().filter(x => x.id !== userId);
     localStorage.setItem(LS_KEYS.USERS_DIRECTORY, JSON.stringify(list));
-    if (target) {
+    cloudSync.deleteUser(userId);
+    if (target && target.role === 'owner') {
       db.getWorkspaces()
         .filter(w => w.owner_id === target.id || w.owner_email?.toLowerCase() === target.email.toLowerCase())
         .forEach(w => db.deleteWorkspace(w.id));
@@ -502,12 +1011,12 @@ export const userManager = {
 
   async registerNewUser(email: string, name: string, phone = '', business_name = '', password = ''): Promise<UserAccount> {
     const cleanEmail = email.trim().toLowerCase();
+    await cloudSync.pullDirectory();
     const existing = userManager.getUsers().find(x => x.email.toLowerCase() === cleanEmail);
     if (existing) return existing;
 
     const passHash = password ? await hashPassword(password) : '';
 
-    // Normal client registrations are ALWAYS pending platform approval
     const user: UserAccount = {
       id: uid(),
       email: cleanEmail,
@@ -518,6 +1027,7 @@ export const userManager = {
       role: 'owner',
       status: 'pending',
       workspace_id: null,
+      permissions: DEFAULT_OWNER_PERMISSIONS,
       created_at: new Date().toISOString(),
       email_verified: false,
     };
@@ -527,7 +1037,6 @@ export const userManager = {
   async verifyCredentials(email: string, pass: string): Promise<{ success: boolean; error?: string; user?: UserAccount; pending?: boolean; rejected?: boolean }> {
     const cleanEmail = email.trim().toLowerCase();
 
-    // Silent check if Platform Admin credentials entered
     if (cleanEmail === SUPER_ADMIN_EMAIL.toLowerCase()) {
       const ok = await verifyAdminPassword(pass);
       if (ok) {
@@ -544,14 +1053,15 @@ export const userManager = {
         adminSession.startAdminSession();
         return { success: true, user: admin };
       }
-      // Generic message: never confirm admin email existence
       return { success: false, error: 'Invalid email or password. Please verify your credentials.' };
     }
 
-    // Check Client
+    // Attempt cloud pull first so newly approved or cross-device accounts are immediately recognized
+    await cloudSync.pullDirectory();
+
     const user = userManager.getUsers().find(u => u.email.toLowerCase() === cleanEmail);
     if (!user) {
-      return { success: false, error: 'No account registered with this email. Please request workspace access.' };
+      return { success: false, error: 'No account found on this device or cloud. Request access or sync from your primary device.' };
     }
 
     if (user.password_hash) {
@@ -566,11 +1076,14 @@ export const userManager = {
     }
 
     if (user.status === 'rejected') {
-      return { success: false, error: 'Your workspace access has been suspended. Please contact support.', rejected: true, user };
+      return { success: false, error: 'Your workspace access has been suspended. Please contact your Business Admin or support.', rejected: true, user };
     }
 
-    // Approved client!
+    // Approved! Start session & pull workspace data if cloud active
     authSession.startSession(user);
+    if (user.workspace_id) {
+      await cloudSync.pullWorkspaceData(user.workspace_id);
+    }
     return { success: true, user };
   },
 
@@ -579,6 +1092,7 @@ export const userManager = {
     const ok = await verifyAdminPassword(pass);
     if (ok) {
       adminSession.startAdminSession();
+      await cloudSync.pullDirectory();
       return true;
     }
     return false;
@@ -601,10 +1115,12 @@ export const db = {
     if (idx >= 0) {
       list[idx] = { ...list[idx], ...ws };
       localStorage.setItem(LS_KEYS.WORKSPACES, JSON.stringify(list));
+      cloudSync.pushWorkspace(list[idx]);
       return list[idx];
     } else {
       list.push(ws);
       localStorage.setItem(LS_KEYS.WORKSPACES, JSON.stringify(list));
+      cloudSync.pushWorkspace(ws);
       return ws;
     }
   },
@@ -635,19 +1151,21 @@ export const db = {
     const curUser = userManager.getCurrentUser();
     if (!curUser || curUser.role === 'admin') return null;
 
+    const matchesUser = (ws: Workspace) =>
+      ws.id === curUser.workspace_id ||
+      ws.owner_id === curUser.id ||
+      ws.owner_email?.toLowerCase() === curUser.email.toLowerCase();
+
     const raw = localStorage.getItem(LS_KEYS.CURRENT_WORKSPACE);
     if (raw) {
       try {
         const ws: Workspace = JSON.parse(raw);
-        if (ws.owner_id === curUser.id || ws.owner_email?.toLowerCase() === curUser.email.toLowerCase()) {
-          return ws;
-        }
+        if (matchesUser(ws)) return ws;
       } catch {}
     }
 
     const all = db.getWorkspaces();
-    // Strict isolation: ONLY return a workspace owned by this user
-    const userWs = all.find(w => w.owner_id === curUser.id || w.owner_email?.toLowerCase() === curUser.email.toLowerCase());
+    const userWs = all.find(matchesUser);
     if (userWs) {
       localStorage.setItem(LS_KEYS.CURRENT_WORKSPACE, JSON.stringify(userWs));
     }
@@ -851,6 +1369,7 @@ export const db = {
     const list: Payment[] = raw ? JSON.parse(raw) : [];
     const wsId = db.getCurrentWorkspace()?.id;
     if (!wsId) throw new Error('No active business workspace selected.');
+    const curUser = userManager.getCurrentUser();
     const item: Payment = {
       id: uid(),
       workspace_id: wsId,
@@ -860,6 +1379,8 @@ export const db = {
       paid_on,
       pay_mode,
       pay_type,
+      by_user: curUser?.id || '',
+      collected_by_name: curUser?.name || curUser?.email || 'Operator',
       notes,
       created_at: new Date().toISOString(),
     };
@@ -1246,7 +1767,8 @@ export async function boot(): Promise<Workspace> {
     return { id: '', name: 'Setup', owner_id: '', owner_email: '', daily_on: true, weekly_on: true, currency: 'INR', created_at: '', cloud_sync: false };
   }
 
-  // 2. Fetch Client User Record from Directory (strictly non-admin business operators)
+  // 2. Refresh cloud directory if connected & fetch client record
+  await cloudSync.pullDirectory();
   const users = userManager.getUsers();
   const user = users.find(u => u.id === session.userId || u.email.toLowerCase() === session.email.toLowerCase());
   if (!user || user.role === 'admin') {
@@ -1254,6 +1776,9 @@ export async function boot(): Promise<Workspace> {
     location.href = 'index.html';
     return { id: '', name: 'Setup', owner_id: '', owner_email: '', daily_on: true, weekly_on: true, currency: 'INR', created_at: '', cloud_sync: false };
   }
+
+  // Keep local session user fresh
+  localStorage.setItem(LS_KEYS.CURRENT_USER, JSON.stringify(user));
 
   // 3. Check Permission Status: If user is Pending approval, block from dashboard!
   if (user.status === 'pending') {
@@ -1278,13 +1803,42 @@ export async function boot(): Promise<Workspace> {
   // 6. User is Approved: check if they have a workspace
   let ws = db.getCurrentWorkspace();
   if (!ws) {
+    if (user.role === 'collector') {
+      authSession.endSession();
+      location.href = 'index.html';
+      return { id: '', name: 'Setup', owner_id: '', owner_email: '', daily_on: true, weekly_on: true, currency: 'INR', created_at: '', cloud_sync: false };
+    }
     location.href = 'index.html?setup=1';
     return { id: '', name: 'Setup', owner_id: '', owner_email: '', daily_on: true, weekly_on: true, currency: 'INR', created_at: '', cloud_sync: false };
   }
 
-  // Render Top Header (Strictly Client Business UI — Zero Admin Exposure)
+  // Sync latest workspace records from cloud if configured
+  await cloudSync.pullWorkspaceData(ws.id);
+
+  // 7. Role-Based Route Authorization Guard
+  const perms = getUserPermissions(user);
+  if (user.role === 'collector') {
+    if (here === 'ledger' && !perms.can_view_ledger) {
+      location.href = 'today.html';
+      return ws;
+    }
+  }
+
+  // 8. Check Device App Lock (Face ID / Biometric / PIN Lock Screen)
+  const hasQuickUnlock = biometricAuth.hasEnrolledForEmail(user.email) || biometricAuth.hasPin(user.id);
+  if (biometricAuth.isAppLocked() && hasQuickUnlock) {
+    showAppLockOverlay(user);
+  }
+
+  const allowedNav = NAV_ITEMS.filter(([h]) => {
+    if (user.role === 'collector' && h === 'ledger' && !perms.can_view_ledger) return false;
+    return true;
+  });
+
+  // Render Top Header (Strictly Client Business UI — Zero Platform Admin Exposure)
   const hh = here === 'plan' ? 'today' : here;
-  const isCloud = ws.cloud_sync;
+  const isCloud = ws.cloud_sync || !!getSupabase();
+  const roleLabel = user.role === 'owner' ? '👔 Business Admin' : '🧑‍💼 Collector';
   const dateStr = new Date().toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
 
   document.querySelector('header.top-header')?.remove();
@@ -1295,20 +1849,21 @@ export async function boot(): Promise<Workspace> {
       <div class="brand-wrap">
         <div class="brand-avatar">💼</div>
         <div class="brand-info">
-          <div style="display: flex; align-items: center; gap: 8px;">
+          <div style="display: flex; align-items: center; gap: 6px;">
             <h1 class="brand-title">${esc(ws.name)}</h1>
+            <span class="tag ${user.role === 'owner' ? 'tag-plan' : 'tag-mode'}" style="font-size: 10px;">${roleLabel}</span>
           </div>
           <div class="brand-meta">
             <span class="badge ${isCloud ? 'badge-cloud' : 'badge-local'}">
               ${isCloud ? '☁️ Cloud' : '⚡ Local'}
             </span>
-            <span class="date-chip">${esc(user.email)}</span>
+            <span class="date-chip">${esc(user.name || user.email)}${perms.assigned_area ? ` · ${esc(perms.assigned_area)}` : ''}</span>
             <span class="date-chip">· ${dateStr}</span>
           </div>
         </div>
       </div>
       <nav class="header-nav">
-        ${NAV_ITEMS.map(([h, title]) => `
+        ${allowedNav.map(([h, title]) => `
           <a href="${h}.html" class="header-nav-item ${h === hh ? 'active' : ''}">
             <span class="header-nav-icon">${NAV_SVGS[h] || ''}</span>
             <span class="header-nav-label">${title}</span>
@@ -1317,6 +1872,9 @@ export async function boot(): Promise<Workspace> {
       </nav>
 
       <div class="header-actions">
+        ${hasQuickUnlock ? `
+          <button class="theme-btn" id="btn-app-lock" title="Lock App (Face ID / PIN)" type="button">🔒</button>
+        ` : ''}
         <button class="theme-btn" id="theme-toggle" title="Toggle Light/Dark Theme" type="button">
           ${document.documentElement.getAttribute('data-theme') === 'light' ? '🌙' : '☀️'}
         </button>
@@ -1330,7 +1888,7 @@ export async function boot(): Promise<Workspace> {
 
   const navHtml = `
     <nav class="bottom-nav">
-      ${NAV_ITEMS.map(([h, title]) => `
+      ${allowedNav.map(([h, title]) => `
         <a href="${h}.html" class="nav-item ${h === hh ? 'active' : ''}">
           <div class="nav-icon-wrap">${NAV_SVGS[h] || ''}</div>
           <span class="nav-label">${title}</span>
@@ -1348,7 +1906,13 @@ export async function boot(): Promise<Workspace> {
     if (btn) btn.textContent = next === 'light' ? '🌙' : '☀️';
   });
 
+  document.getElementById('btn-app-lock')?.addEventListener('click', () => {
+    biometricAuth.lockApp();
+    showAppLockOverlay(user);
+  });
+
   document.getElementById('btn-top-logout')?.addEventListener('click', async () => {
+    biometricAuth.unlockApp();
     userManager.setCurrentUser(null);
     const client = getSupabase();
     if (client) { try { await client.auth.signOut(); } catch {} }
@@ -1357,6 +1921,82 @@ export async function boot(): Promise<Workspace> {
   });
 
   return ws;
+}
+
+export function showAppLockOverlay(user: UserAccount) {
+  document.getElementById('cm-lock-overlay')?.remove();
+  const hasBio = biometricAuth.hasEnrolledForEmail(user.email);
+  const hasPin = biometricAuth.hasPin(user.id);
+
+  const overlay = document.createElement('div');
+  overlay.id = 'cm-lock-overlay';
+  overlay.className = 'cm-modal-overlay cm-lock-overlay';
+  overlay.innerHTML = `
+    <div class="cm-modal-card" style="max-width: 380px; text-align: center;">
+      <div style="width: 56px; height: 56px; border-radius: 16px; background: var(--primary-light); color: var(--primary); display: flex; align-items: center; justify-content: center; font-size: 26px; margin: 0 auto 12px; border: 1px solid var(--primary-border);">
+        🔐
+      </div>
+      <h2 style="font-size: 19px; font-weight: 800; color: var(--tx);">Workspace Locked</h2>
+      <p style="font-size: 13px; color: var(--mu); margin: 4px 0 18px;">
+        ${esc(user.name)} (${esc(user.email)})
+      </p>
+
+      ${hasBio ? `
+        <button class="btn btn-primary btn-block" id="btn-unlock-bio" type="button" style="padding: 13px; margin-bottom: 12px;">
+          🪪 Unlock with Face ID / Fingerprint
+        </button>
+      ` : ''}
+
+      ${hasPin ? `
+        <div class="form-field" style="text-align: left; margin-bottom: 12px;">
+          <label for="lock-pin-input">Or Enter 4-Digit Quick PIN</label>
+          <input id="lock-pin-input" type="password" inputmode="numeric" maxlength="4" placeholder="••••" style="text-align: center; font-size: 22px; letter-spacing: 8px; font-weight: 800;">
+        </div>
+        <button class="btn btn-secondary btn-block" id="btn-unlock-pin" type="button" style="margin-bottom: 10px;">
+          Unlock with PIN
+        </button>
+      ` : ''}
+
+      <button class="btn btn-outline btn-block" id="btn-lock-signout" type="button" style="font-size: 12px;">
+        Sign Out & Switch Account
+      </button>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+
+  const triggerBio = async () => {
+    const res = await biometricAuth.authenticate(user.email);
+    if (res.success) {
+      biometricAuth.unlockApp();
+      overlay.remove();
+      toast('Unlocked with Biometrics', 'success');
+    } else if (res.error) {
+      toast(res.error, 'error');
+    }
+  };
+
+  document.getElementById('btn-unlock-bio')?.addEventListener('click', triggerBio);
+
+  const checkPin = async () => {
+    const pin = (document.getElementById('lock-pin-input') as HTMLInputElement)?.value.trim() || '';
+    if (await biometricAuth.verifyPin(user.id, pin)) {
+      biometricAuth.unlockApp();
+      overlay.remove();
+      toast('Workspace unlocked', 'success');
+    } else {
+      toast('Incorrect 4-digit PIN', 'error');
+    }
+  };
+
+  document.getElementById('btn-unlock-pin')?.addEventListener('click', checkPin);
+  document.getElementById('lock-pin-input')?.addEventListener('input', (e) => {
+    if (((e.target as HTMLInputElement).value || '').length === 4) checkPin();
+  });
+  document.getElementById('btn-lock-signout')?.addEventListener('click', () => {
+    biometricAuth.unlockApp();
+    authSession.endSession();
+    location.href = 'index.html';
+  });
 }
 
 // -------------------------------------------------------------
@@ -1469,16 +2109,28 @@ export async function pay(
   amount: number,
   on: string = today(),
   pay_mode: PaymentMode = 'cash',
-  pay_type: PaymentType = 'installment'
+  pay_type: PaymentType = 'installment',
+  notes = ''
 ): Promise<void> {
   const ws = db.getCurrentWorkspace();
   const client = getSupabase();
 
-  db.addPayment(loan_id, amount, on, '', pay_mode, pay_type);
+  const saved = db.addPayment(loan_id, amount, on, notes, pay_mode, pay_type);
 
   if (ws?.cloud_sync && client) {
     try {
-      await client.from('payments').insert({ loan_id, amount, paid_on: on, pay_mode, pay_type, org_id: ws.id });
+      await client.from('payments').insert({
+        id: saved.id,
+        loan_id,
+        amount,
+        paid_on: on,
+        pay_mode,
+        pay_type,
+        notes,
+        by_user: saved.by_user || null,
+        collected_by_name: saved.collected_by_name || '',
+        org_id: ws.id,
+      });
     } catch (e) {
       console.warn('Cloud payment sync failed:', e);
     }
@@ -1504,13 +2156,14 @@ export async function undo(loan_id: string, on: string = today()): Promise<void>
 }
 
 // -------------------------------------------------------------
-// Collection Card Component
+// Collection Card Component (Popup-Gated — Zero Accidental 1-Tap Clears)
 // -------------------------------------------------------------
 export function rowHtml(r: Row, isPlanned = false, extraHtml = ''): string {
   const d = Math.round(dueAmt(r));
-  const instRound = Math.round(Number(r.l.inst));
   const c = r.c;
   const done = r.paidOn > 0;
+  const curUser = userManager.getCurrentUser();
+  const perms = getUserPermissions(curUser);
   const loanName = r.l.loan_label || (r.l.parent_loan_id ? 'Child Loan' : 'Main Loan');
   const lastPay = r.todayPayments.length ? r.todayPayments[r.todayPayments.length - 1] : null;
   const remMsg = `Hello ${c.name}, collection of ${money(d)} (${loanName}) is due today. Please keep it ready. - ${db.getCurrentWorkspace()?.name || 'Collection Manager'}`;
@@ -1531,46 +2184,13 @@ export function rowHtml(r: Row, isPlanned = false, extraHtml = ''): string {
     <div class="today-receipts-strip">
       ${r.todayPayments.map(tp => `
         <span class="receipt-pill">
-          ${formatPayMode(tp.pay_mode)} · <b>${formatPayType(tp.pay_type)}</b> · ${money(tp.amount)}
+          ${formatPayMode(tp.pay_mode)} · <b>${formatPayType(tp.pay_type)}</b> · ${money(tp.amount)}${tp.collected_by_name ? ` · ${esc(tp.collected_by_name)}` : ''}
         </span>
       `).join('')}
     </div>
   ` : '';
 
   const locationText = [c.village, c.area].filter(Boolean).join(', ');
-
-  const payControlsHtml = (defaultAmt: number, isExtra: boolean) => `
-    <div class="pay-controls-panel" id="pcp-${r.l.id}">
-      <div class="pay-meta-row">
-        <div class="pay-mode-group" data-pm-group="${r.l.id}">
-          <button type="button" class="pay-mode-pill selected" data-pm="cash" data-lid="${r.l.id}">💵 Cash</button>
-          <button type="button" class="pay-mode-pill" data-pm="upi" data-lid="${r.l.id}">📱 UPI</button>
-          <button type="button" class="pay-mode-pill" data-pm="bank" data-lid="${r.l.id}">🏦 Bank</button>
-        </div>
-        <select class="pay-type-select" id="pt-${r.l.id}" aria-label="Payment Type">
-          ${!isExtra ? '<option value="auto">Type: Auto Detect</option>' : ''}
-          <option value="installment" ${!isExtra ? '' : ''}>Installment</option>
-          <option value="partial">Partial Payment</option>
-          <option value="advance" ${isExtra ? 'selected' : ''}>Advance / Extra</option>
-          <option value="settlement">Full Settlement</option>
-          <option value="penalty">Late Fee / Penalty</option>
-        </select>
-      </div>
-      <div class="collect-action-bar">
-        <div class="input-with-presets">
-          <input class="collect-amt-input" id="a-${r.l.id}" type="text" inputmode="decimal" pattern="[0-9]*" value="${defaultAmt}" aria-label="Amount">
-          <div class="preset-btns">
-            <button class="preset-btn" type="button" onclick="document.getElementById('a-${r.l.id}').value='${isExtra ? Math.min(instRound, Math.round(r.outstanding)) : d}'">${isExtra ? '1 Inst' : 'Due'}</button>
-            ${!isExtra && d !== instRound ? `<button class="preset-btn" type="button" onclick="document.getElementById('a-${r.l.id}').value='${instRound}'">${money(instRound)}</button>` : ''}
-            <button class="preset-btn" type="button" onclick="document.getElementById('a-${r.l.id}').value='${Math.round(r.outstanding)}'">Full</button>
-          </div>
-        </div>
-        <button class="btn btn-primary collect-btn" data-a="pay" data-id="${r.l.id}" data-extra="${isExtra ? '1' : '0'}">
-          ${isExtra ? '✓ Confirm Extra' : '✓ Collect'}
-        </button>
-      </div>
-    </div>
-  `;
 
   return `
     <div class="collect-card ${done ? 'is-collected' : ''} ${r.risk ? 'is-risk' : ''} ${r.l.parent_loan_id ? 'is-child-loan' : ''}">
@@ -1603,44 +2223,225 @@ export function rowHtml(r: Row, isPlanned = false, extraHtml = ''): string {
           ${c.phone ? `<a class="action-chip" href="tel:${esc(c.phone)}">📞 Call</a>` : ''}
           ${c.phone ? `<a class="action-chip" href="${wa(c.phone, remMsg)}" target="_blank" rel="noopener">💬 Remind</a>` : ''}
           ${done && c.phone ? `<a class="action-chip action-chip-success" href="${wa(c.phone, recMsg)}" target="_blank" rel="noopener">🧾 Receipt</a>` : ''}
-          <a class="action-chip" href="ledger.html?c=${c.id}&loan=${r.l.id}">📒 Ledger</a>
-          <a class="action-chip" href="customers.html?cust=${c.id}&parent=${r.l.parent_loan_id || r.l.id}">＋ Child Loan</a>
+          ${perms.can_view_ledger ? `<a class="action-chip" href="ledger.html?c=${c.id}&loan=${r.l.id}">📒 Ledger</a>` : ''}
+          ${perms.can_add_customer ? `<a class="action-chip" href="customers.html?cust=${c.id}&parent=${r.l.parent_loan_id || r.l.id}">＋ Child Loan</a>` : ''}
           ${done ? `<button class="action-chip action-chip-undo" data-a="undo" data-id="${r.l.id}" type="button">↩ Undo</button>` : ''}
         </div>
       </div>
 
-      ${!r.cleared ? (
+      ${!r.cleared && perms.can_collect ? (
         done
-          ? `<details class="extra-pay-details">
-              <summary class="extra-pay-summary">＋ Record Extra / Advance Payment</summary>
-              ${payControlsHtml(Math.min(instRound, Math.round(r.outstanding)), true)}
-            </details>`
-          : payControlsHtml(d, false)
-      ) : `
-        <div class="cleared-badge">🎉 Fully Cleared</div>
-      `}
+          ? `<div class="collect-popup-trigger-row">
+              <span style="font-size: 12px; color: var(--success-text); font-weight: 600;">✓ Today's collection recorded</span>
+              <button class="btn btn-outline collect-popup-btn" data-a="open-collect" data-extra="1" data-id="${r.l.id}" type="button" style="font-size: 12.5px; padding: 7px 14px; min-height: 36px;">
+                ＋ Extra / Advance
+              </button>
+            </div>`
+          : `<div class="collect-popup-trigger-row">
+              <div style="font-size: 12.5px; color: var(--tx-secondary);">
+                Due today: <b style="color: var(--tx); font-size: 14px;">${money(d)}</b>
+              </div>
+              <button class="btn btn-primary collect-popup-btn" data-a="open-collect" data-extra="0" data-id="${r.l.id}" type="button">
+                💳 Collect Payment
+              </button>
+            </div>`
+      ) : (
+        r.cleared ? `<div class="cleared-badge">🎉 Fully Cleared</div>` : ''
+      )}
     </div>
   `;
 }
 
 // -------------------------------------------------------------
-// Interactive Collection Handler Binding
+// Collect Payment Confirmation Popup Modal & Handler
 // -------------------------------------------------------------
+export function openCollectModal(r: Row, isExtra: boolean, onDate: string, onSuccess: () => void) {
+  document.getElementById('cm-pay-modal')?.remove();
+
+  const d = Math.round(dueAmt(r));
+  const instRound = Math.round(Number(r.l.inst));
+  const outRound = Math.round(r.outstanding);
+  const initialAmt = isExtra ? Math.min(instRound, outRound) : d;
+  const halfAmt = Math.max(1, Math.round(outRound / 2));
+  const loanName = r.l.loan_label || (r.l.parent_loan_id ? 'Child Loan' : 'Main Loan');
+
+  let selectedMode: PaymentMode = 'cash';
+
+  const modal = document.createElement('div');
+  modal.id = 'cm-pay-modal';
+  modal.className = 'cm-modal-overlay';
+  modal.innerHTML = `
+    <div class="cm-modal-card" role="dialog" aria-modal="true" aria-labelledby="pm-title">
+      <div class="cm-modal-header">
+        <div>
+          <span class="sub-label">${isExtra ? 'Extra / Advance Collection' : 'Record Collection'} · ${esc(loanName)}</span>
+          <h3 id="pm-title" style="font-size: 18px; font-weight: 800; color: var(--tx); margin-top: 2px;">
+            ${esc(r.c.name)}
+          </h3>
+        </div>
+        <button class="theme-btn" id="pm-close" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <div class="cm-modal-summary">
+        <div>
+          <span class="sub-label">Due Today</span>
+          <b style="font-size: 15px; color: var(--tx);">${money(d)}</b>
+        </div>
+        <div>
+          <span class="sub-label">Installment</span>
+          <b style="font-size: 15px; color: var(--tx);">${money(instRound)}</b>
+        </div>
+        <div>
+          <span class="sub-label">Balance Left</span>
+          <b style="font-size: 15px; color: var(--primary);">${money(outRound)}</b>
+        </div>
+      </div>
+
+      <div class="form-field" style="margin-top: 12px;">
+        <label for="pm-amount">Enter Payment Amount (₹) *</label>
+        <input id="pm-amount" type="text" inputmode="decimal" pattern="[0-9]*" value="${initialAmt}" placeholder="Enter amount"
+               style="font-size: 22px; font-weight: 800; text-align: center; letter-spacing: -0.01em; padding: 12px;">
+        <div class="preset-btns" style="justify-content: space-between; margin-top: 6px; flex-wrap: wrap;">
+          <button class="preset-btn" type="button" data-preset="${d}">Due (${money(d)})</button>
+          ${instRound !== d ? `<button class="preset-btn" type="button" data-preset="${instRound}">1 Inst (${money(instRound)})</button>` : ''}
+          ${halfAmt > 0 && halfAmt < outRound ? `<button class="preset-btn" type="button" data-preset="${halfAmt}">Half (${money(halfAmt)})</button>` : ''}
+          <button class="preset-btn" type="button" data-preset="${outRound}">Full (${money(outRound)})</button>
+          <button class="preset-btn" type="button" data-preset="">Clear</button>
+        </div>
+      </div>
+
+      <div class="form-field" style="margin-top: 12px;">
+        <label>Payment Mode *</label>
+        <div class="pay-mode-group" style="width: 100%;" id="pm-mode-group">
+          <button type="button" class="pay-mode-pill selected" data-modal-pm="cash" style="flex: 1; min-height: 38px;">💵 Cash</button>
+          <button type="button" class="pay-mode-pill" data-modal-pm="upi" style="flex: 1; min-height: 38px;">📱 UPI</button>
+          <button type="button" class="pay-mode-pill" data-modal-pm="bank" style="flex: 1; min-height: 38px;">🏦 Bank</button>
+        </div>
+      </div>
+
+      <div class="form-field" style="margin-top: 12px;">
+        <label for="pm-type">Payment Type *</label>
+        <select id="pm-type">
+          ${!isExtra ? '<option value="auto">Auto Detect (Recommended)</option>' : ''}
+          <option value="installment">Regular Installment</option>
+          <option value="partial">Partial Payment</option>
+          <option value="advance" ${isExtra ? 'selected' : ''}>Advance / Extra Payment</option>
+          <option value="settlement">Full Settlement (Clear Loan)</option>
+          <option value="penalty">Late Fee / Penalty</option>
+        </select>
+      </div>
+
+      <div class="form-field" style="margin-top: 12px;">
+        <label for="pm-note">Receipt Note / UPI Ref (Optional)</label>
+        <input id="pm-note" type="text" placeholder="e.g. GPay #4021 or Collected by hand">
+      </div>
+
+      <div style="display: flex; gap: 10px; margin-top: 18px;">
+        <button class="btn btn-secondary" id="pm-cancel" type="button" style="flex: 1;">Cancel</button>
+        <button class="btn btn-primary" id="pm-confirm" type="button" style="flex: 2;">
+          ✓ Collect ${money(initialAmt)}
+        </button>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(modal);
+
+  const amtInput = document.getElementById('pm-amount') as HTMLInputElement;
+  const confirmBtn = document.getElementById('pm-confirm') as HTMLButtonElement;
+  const noteInput = document.getElementById('pm-note') as HTMLInputElement;
+  const typeSelect = document.getElementById('pm-type') as HTMLSelectElement;
+
+  const updateConfirmLabel = () => {
+    const val = Number((amtInput.value || '').replace(/[^0-9.]/g, '') || 0);
+    const capped = Math.min(val, r.outstanding);
+    confirmBtn.textContent = capped > 0 ? `✓ Collect ${money(capped)}` : '✓ Confirm Collection';
+  };
+
+  setTimeout(() => {
+    amtInput.focus();
+    amtInput.select();
+  }, 50);
+
+  amtInput.addEventListener('input', updateConfirmLabel);
+
+  modal.querySelectorAll('[data-preset]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      amtInput.value = (btn as HTMLElement).dataset.preset || '';
+      updateConfirmLabel();
+      amtInput.focus();
+    });
+  });
+
+  modal.querySelectorAll('[data-modal-pm]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      modal.querySelectorAll('[data-modal-pm]').forEach(x => x.classList.remove('selected'));
+      btn.classList.add('selected');
+      selectedMode = ((btn as HTMLElement).dataset.modalPm as PaymentMode) || 'cash';
+    });
+  });
+
+  const closeModal = () => {
+    document.removeEventListener('keydown', onEsc);
+    modal.remove();
+  };
+
+  const onEsc = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') closeModal();
+  };
+  document.addEventListener('keydown', onEsc);
+
+  document.getElementById('pm-close')?.addEventListener('click', closeModal);
+  document.getElementById('pm-cancel')?.addEventListener('click', closeModal);
+  modal.addEventListener('click', (e) => {
+    if (e.target === modal) closeModal();
+  });
+
+  confirmBtn.addEventListener('click', async () => {
+    const cleaned = (amtInput.value || '').replace(/[^0-9.]/g, '');
+    const rawVal = Number(cleaned || 0);
+    if (!(rawVal > 0) || isNaN(rawVal)) {
+      toast('Please enter a valid payment amount', 'error');
+      amtInput.focus();
+      return;
+    }
+    const amt = Math.min(rawVal, r.outstanding);
+
+    let payType = (typeSelect.value || 'auto') as PaymentType | 'auto';
+    if (payType === 'auto') {
+      if (amt >= r.outstanding - 0.5) {
+        payType = 'settlement';
+      } else if (r.paidOn > 0) {
+        payType = 'advance';
+      } else if (amt < Math.round(r.l.inst) && amt < r.outstanding) {
+        payType = 'partial';
+      } else if (amt > Math.round(r.l.inst) && r.pending <= Math.round(r.l.inst)) {
+        payType = 'advance';
+      } else {
+        payType = 'installment';
+      }
+    }
+
+    confirmBtn.setAttribute('disabled', 'true');
+    confirmBtn.textContent = 'Saving...';
+    try {
+      await pay(r.l.id, amt, onDate, selectedMode, payType, noteInput.value.trim());
+      toast(`Collected ${money(amt)} (${formatPayMode(selectedMode)} · ${formatPayType(payType)})`, 'success');
+      closeModal();
+      onSuccess();
+    } catch (err: any) {
+      toast('Collection failed: ' + (err.message || 'Error'), 'error');
+      confirmBtn.removeAttribute('disabled');
+      updateConfirmLabel();
+    }
+  });
+}
+
 export function bindPay(rerender: () => void, getRows: () => Row[], on: () => string) {
   const app = $('#app');
   if (!app) return;
 
   app.addEventListener('click', async e => {
-    // Handle Payment Mode Pill toggling
-    const pmBtn = (e.target as HTMLElement).closest('[data-pm]') as HTMLElement | null;
-    if (pmBtn && pmBtn.dataset.lid) {
-      e.preventDefault();
-      const group = pmBtn.closest('[data-pm-group]');
-      group?.querySelectorAll('[data-pm]').forEach(btn => btn.classList.remove('selected'));
-      pmBtn.classList.add('selected');
-      return;
-    }
-
     const target = (e.target as HTMLElement).closest('[data-a]') as HTMLElement | null;
     if (!target || !target.dataset.id) return;
     e.preventDefault();
@@ -1650,49 +2451,9 @@ export function bindPay(rerender: () => void, getRows: () => Row[], on: () => st
     const r = getRows().find(x => x.l.id === id);
     if (!r) return;
 
-    if (action === 'pay') {
-      const input = document.getElementById('a-' + id) as HTMLInputElement | null;
-      const cleaned = (input?.value || '').replace(/[^0-9.]/g, '');
-      const rawVal = Number(cleaned || 0);
-      const amt = Math.min(rawVal, r.outstanding);
-
-      if (amt <= 0 || isNaN(amt)) {
-        toast('Please enter a valid payment amount', 'error');
-        return;
-      }
-
-      // Read selected Payment Mode
-      const pmSelected = document.querySelector(`[data-pm-group="${id}"] .pay-mode-pill.selected`) as HTMLElement | null;
-      const payMode = (pmSelected?.dataset.pm as PaymentMode) || 'cash';
-
-      // Read or auto-classify Payment Type
-      const ptSelect = document.getElementById('pt-' + id) as HTMLSelectElement | null;
-      let payType = (ptSelect?.value || 'auto') as PaymentType | 'auto';
-      if (payType === 'auto') {
-        if (amt >= r.outstanding - 0.5) {
-          payType = 'settlement';
-        } else if (r.paidOn > 0) {
-          payType = 'advance';
-        } else if (amt < Math.round(r.l.inst) && amt < r.outstanding) {
-          payType = 'partial';
-        } else if (amt > Math.round(r.l.inst) && r.pending <= Math.round(r.l.inst)) {
-          payType = 'advance';
-        } else {
-          payType = 'installment';
-        }
-      }
-
-      target.setAttribute('disabled', 'true');
-      target.textContent = 'Saving...';
-      try {
-        await pay(id, amt, on(), payMode, payType);
-        toast(`Recorded ${money(amt)} (${formatPayMode(payMode)} · ${formatPayType(payType)})`, 'success');
-        rerender();
-      } catch (err: any) {
-        toast('Collection failed: ' + (err.message || 'Error'), 'error');
-        target.removeAttribute('disabled');
-        target.textContent = target.dataset.extra === '1' ? '✓ Confirm Extra' : '✓ Collect';
-      }
+    if (action === 'open-collect') {
+      const isExtra = target.dataset.extra === '1';
+      openCollectModal(r, isExtra, on(), rerender);
     } else if (action === 'undo') {
       if (confirm(`Undo last payment registered today for ${r.c.name}?`)) {
         await undo(id, on());

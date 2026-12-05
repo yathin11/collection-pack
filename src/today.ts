@@ -6,6 +6,8 @@ import {
   dueAmt,
   rowHtml,
   bindPay,
+  userManager,
+  getUserPermissions,
   money,
   today,
   $,
@@ -19,9 +21,14 @@ let activeFilter = 'all'; // 'all', 'pending', 'paid'
 let searchQuery = '';
 
 async function render() {
+  const curUser = userManager.getCurrentUser();
+  const perms = getUserPermissions(curUser);
+  const areaFilter = perms.assigned_area ? perms.assigned_area.toLowerCase() : '';
   const d = await load(on);
   const pl = await planned(on);
-  rows = d.rows;
+  rows = areaFilter
+    ? d.rows.filter(r => [r.c.area, r.c.village].some(v => (v || '').toLowerCase().includes(areaFilter)))
+    : d.rows;
 
   const rawList = todayList(rows, pl);
   const targetTotal = rawList.reduce((a, r) => a + dueAmt(r), 0);

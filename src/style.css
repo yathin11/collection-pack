@@ -1872,3 +1872,341 @@ input::placeholder {
   flex-direction: column;
   gap: 8px;
 }
+
+/* -------------------------------------------------------------
+   Collect Payment Popup Modal & Biometric App Lock Overlay
+   ------------------------------------------------------------- */
+.collect-popup-trigger-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding-top: 10px;
+  margin-top: 10px;
+  border-top: 1px dashed var(--card-border);
+  flex-wrap: wrap;
+}
+
+.collect-popup-hint {
+  font-size: 12px;
+  color: var(--mu);
+}
+
+.collect-trigger-btn {
+  min-width: 170px;
+  font-weight: 700;
+}
+
+@media (max-width: 540px) {
+  .collect-popup-trigger-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .collect-trigger-btn {
+    width: 100%;
+    min-height: 44px;
+  }
+}
+
+.cm-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  background: rgba(15, 23, 42, 0.62);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  animation: fadeInModal 0.16s ease-out;
+}
+
+.cm-modal-card {
+  width: 100%;
+  max-width: 440px;
+  max-height: 92dvh;
+  overflow-y: auto;
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  padding: 18px 20px;
+  color: var(--tx);
+}
+
+@media (max-width: 540px) {
+  .cm-modal-overlay {
+    align-items: flex-end;
+    padding: 0;
+  }
+  .cm-modal-card {
+    max-width: 100%;
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+    padding: 18px 16px calc(22px + env(safe-area-inset-bottom, 0px));
+    max-height: 90dvh;
+  }
+}
+
+@keyframes fadeInModal {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.cm-modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.cm-modal-header h3 {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--tx);
+}
+
+.cm-modal-sub {
+  font-size: 12px;
+  color: var(--mu);
+  margin-top: 2px;
+}
+
+.cm-modal-close {
+  background: var(--in);
+  border: 1px solid var(--card-border);
+  color: var(--tx);
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.cm-modal-summary {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--card-subtle);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-sm);
+  margin-bottom: 14px;
+  font-size: 11.5px;
+  color: var(--mu);
+}
+
+.cm-modal-summary strong {
+  display: block;
+  font-size: 13.5px;
+  color: var(--tx);
+  margin-top: 2px;
+}
+
+.cm-modal-field {
+  margin-bottom: 12px;
+}
+
+.cm-modal-field label {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--tx-secondary);
+  margin-bottom: 5px;
+}
+
+.cm-modal-amount-input {
+  width: 100%;
+  font-size: 20px;
+  font-weight: 800;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1.5px solid var(--accent);
+  background: var(--in);
+  color: var(--tx);
+}
+
+.cm-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.cm-preset-btn {
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--card-border);
+  background: var(--card-subtle);
+  color: var(--tx);
+  cursor: pointer;
+}
+
+.cm-preset-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.cm-mode-pills {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.cm-mode-pill {
+  padding: 9px 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--card-border);
+  background: var(--in);
+  color: var(--tx-secondary);
+  cursor: pointer;
+  text-align: center;
+}
+
+.cm-mode-pill.active {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: var(--accent);
+}
+
+.cm-modal-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+
+.cm-modal-actions .btn {
+  min-height: 42px;
+}
+
+.cm-modal-actions #cm-confirm-btn {
+  flex: 1;
+}
+
+/* Biometric / PIN Lock Overlay */
+.cm-lock-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  background: rgba(15, 23, 42, 0.85);
+  backdrop-filter: blur(10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.cm-lock-card {
+  width: 100%;
+  max-width: 380px;
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-lg);
+  padding: 28px 22px;
+  text-align: center;
+  box-shadow: var(--shadow-lg);
+}
+
+.cm-lock-icon {
+  font-size: 38px;
+  margin-bottom: 10px;
+}
+
+.cm-lock-card h3 {
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--tx);
+  margin-bottom: 4px;
+}
+
+.cm-lock-card p {
+  font-size: 13px;
+  color: var(--mu);
+  margin-bottom: 16px;
+}
+
+.biometric-btn {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 11px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent);
+  background: rgba(37, 99, 235, 0.08);
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 13.5px;
+  cursor: pointer;
+  margin-bottom: 10px;
+}
+
+.biometric-btn:hover {
+  background: rgba(37, 99, 235, 0.14);
+}
+
+/* Team / Staff Cards & Role Badges */
+.staff-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--card-subtle);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-sm);
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+
+.staff-card-meta {
+  font-size: 12px;
+  color: var(--mu);
+  margin-top: 3px;
+  line-height: 1.4;
+}
+
+.staff-perm-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.role-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--in);
+  border: 1px solid var(--card-border);
+  color: var(--tx-secondary);
+}
+
+.role-badge.owner {
+  background: rgba(37, 99, 235, 0.12);
+  border-color: rgba(37, 99, 235, 0.3);
+  color: var(--accent);
+}
+
+.role-badge.collector {
+  background: rgba(5, 150, 105, 0.12);
+  border-color: rgba(5, 150, 105, 0.3);
+  color: var(--success);
+}

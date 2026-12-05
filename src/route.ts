@@ -5,6 +5,8 @@ import {
   todayList,
   rowHtml,
   bindPay,
+  userManager,
+  getUserPermissions,
   today,
   esc,
   money,
@@ -39,9 +41,14 @@ let me: XY | null = null;
 let sorted = false;
 
 async function render() {
+  const curUser = userManager.getCurrentUser();
+  const perms = getUserPermissions(curUser);
+  const areaFilter = perms.assigned_area ? perms.assigned_area.toLowerCase() : '';
   const d = await load();
   const pl = await planned(today());
-  rows = d.rows;
+  rows = areaFilter
+    ? d.rows.filter(r => [r.c.area, r.c.village].some(v => (v || '').toLowerCase().includes(areaFilter)))
+    : d.rows;
 
   const all = todayList(rows, pl);
   const done = all.filter(r => r.paidOn > 0);

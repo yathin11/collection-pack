@@ -3,8 +3,11 @@ import {
   db,
   userManager,
   authSession,
+  biometricAuth,
+  cloudSync,
+  getUserPermissions,
+  showAppLockOverlay,
   $,
-  Workspace,
   toast,
   getStoredCloudConfig,
   setStoredCloudConfig,
@@ -51,14 +54,21 @@ const csv = (r: any[]) => {
   try {
     const ws = await boot();
     const curUser = userManager.getCurrentUser();
+    const perms = getUserPermissions(curUser);
+    const isCollector = curUser?.role === 'collector';
     const cloudCfg = getStoredCloudConfig();
     const { customers, loans, payments, rows } = await load();
+    const staffList = !isCollector ? userManager.getWorkspaceStaff(ws.id) : [];
+    const bioSupported = await biometricAuth.isSupported();
+    const hasBioEnrolled = curUser ? biometricAuth.hasEnrolledForEmail(curUser.email) : false;
+    const hasPinEnrolled = curUser ? biometricAuth.hasPin(curUser.id) : false;
 
     const app = $('#app');
     if (!app) return;
 
     app.innerHTML = `
-      <!-- Workspace Information Card -->
+      ${!isCollector ? `
+      <!-- Workspace Information Card (Admin Only) -->
       <div class="card">
         <div class="card-title-row">
           <div>
@@ -95,6 +105,175 @@ const csv = (r: any[]) => {
         </div>
       </div>
 
+      <!-- TEAM & FIELD COLLECTOR AUTHORIZATION SECTION (Admin Only) -->
+      <div class="card" style="border-left: 4px solid var(--success);">
+        <div class="card-title-row">
+          <div>
+            <h2 class="card-title">👥 Team & Collector Authorization</h2>
+            <p style="font-size: 13px; color: var(--mu); margin-top: 2px;">
+              Authorize field collection agents with role permissions and route/area scoping.
+            </p>
+          </div>
+          <span class="role-badge owner">${staffList.length} Collector${staffList.length === 1 ? '' : 's'}</span>
+        </div>
+
+        <div id="staff-list-box" style="margin: 12px 0;">
+          ${staffList.length > 0 ? staffList.map(st => {
+            const p = getUserPermissions(st);
+            const active = st.status === 'approved';
+            return `
+              <div class="staff-card">
+                <div>
+                  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                    <strong style="font-size:14px;">${esc(st.name)}</strong>
+                    <span class="role-badge collector">🧑‍💼 Collector</span>
+                    <span class="badge ${active ? 'badge-cloud' : 'badge-local'}" style="${!active ? 'background:rgba(220,38,38,0.1); color:var(--risk);' : ''}">
+                      ${active ? '● Active' : '⛔ Suspended'}
+                    </span>
+                  </div>
+                  <div class="staff-card-meta">
+                    📧 ${esc(st.email)} · 📞 ${esc(st.phone || 'N/A')}
+                    ${p.assigned_area ? `<br>📍 Assigned Area: <b>${esc(p.assigned_area)}</b>` : '<br>📍 Area: All Routes'}
+                  </div>
+                  <div class="staff-perm-tags">
+                    <span class="tag tag-success">✓ Collect Payments</span>
+                    <span class="tag ${p.can_add_customer ? 'tag-mode' : 'tag-plan'}">${p.can_add_customer ? '✓ Add Loans' : '✕ Add Loans'}</span>
+                    <span class="tag ${p.can_view_ledger ? 'tag-mode' : 'tag-plan'}">${p.can_view_ledger ? '✓ View Ledger' : '✕ View Ledger'}</span>
+                  </div>
+                </div>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                  <button class="btn btn-secondary" data-toggle-staff="${esc(st.id)}" type="button" style="font-size:12px; padding:6px 10px;">
+                    ${active ? '⏸ Suspend' : '▶ Activate'}
+                  </button>
+                  <button class="btn btn-danger" data-del-staff="${esc(st.id)}" type="button" style="font-size:12px; padding:6px 10px;">
+                    🗑 Remove
+                  </button>
+                </div>
+              </div>
+            `;
+          }).join('') : '<p style="font-size:12.5px; color:var(--mu); padding:8px 0;">No field collectors added yet. Add a collector below to delegate daily routes.</p>'}
+        </div>
+
+        <details style="margin-top: 8px; padding-top: 10px; border-top: 1px dashed var(--card-border);">
+          <summary style="font-size: 13.5px; font-weight: 700; color: var(--accent); cursor: pointer;">
+            ＋ Add & Authorize Field Collector
+          </summary>
+          <div style="margin-top: 12px; display: grid; gap: 10px;">
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px;">
+              <div class="form-field">
+                <label for="st-name">Collector Full Name *</label>
+                <input id="st-name" placeholder="e.g. Suresh Field">
+              </div>
+              <div class="form-field">
+                <label for="st-phone">Mobile Phone *</label>
+                <input id="st-phone" type="tel" placeholder="10-digit number">
+              </div>
+            </div>
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px;">
+              <div class="form-field">
+                <label for="st-email">Login Email *</label>
+                <input id="st-email" type="email" placeholder="agent@business.com">
+              </div>
+              <div class="form-field">
+                <label for="st-pass">Initial Password *</label>
+                <input id="st-pass" type="password" placeholder="Min 6 characters">
+              </div>
+            </div>
+            <div class="form-field">
+              <label for="st-area">Assigned Area / Village (Optional — leave blank for all areas)</label>
+              <input id="st-area" placeholder="e.g. MG Road or North Zone">
+            </div>
+            <div style="display:flex; gap:14px; flex-wrap:wrap; font-size:13px;">
+              <label style="display:flex; align-items:center; gap:6px; margin:0; cursor:pointer;">
+                <input type="checkbox" id="st-perm-add" style="width:18px; height:18px;"> Allow Adding Loans
+              </label>
+              <label style="display:flex; align-items:center; gap:6px; margin:0; cursor:pointer;">
+                <input type="checkbox" id="st-perm-ledger" checked style="width:18px; height:18px;"> Allow Viewing Full Ledger
+              </label>
+            </div>
+            <button class="btn btn-primary" id="btn-add-staff" type="button">
+              ✓ Create & Authorize Collector Account
+            </button>
+          </div>
+        </details>
+      </div>
+
+      <!-- MOBILE DEVICE SYNC BRIDGE (Fixes Laptop <-> Phone login without waiting on external DB) -->
+      <div class="card" style="border-left: 4px solid var(--accent);">
+        <div class="card-title-row">
+          <div>
+            <h2 class="card-title">📲 Link Phone / Mobile Device</h2>
+            <p style="font-size: 13px; color: var(--mu); margin-top: 2px;">
+              Open your account or field collector credentials on a mobile phone in one tap.
+            </p>
+          </div>
+          <span class="badge badge-cloud">Cross-Device</span>
+        </div>
+        <p style="font-size: 12.5px; color: var(--mu); margin-bottom: 10px;">
+          Includes your active workspace profile, Business Admin login, and all active Collector accounts so the same email & password opens on mobile immediately.
+        </p>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <button class="btn btn-primary" id="btn-copy-mobile-sync" type="button" style="flex: 1 1 200px;">
+            📋 Copy Mobile Device Sync Link
+          </button>
+          <button class="btn btn-secondary" id="btn-share-mobile-sync" type="button">
+            📤 Share to Phone
+          </button>
+        </div>
+        <input id="mobile-sync-url-preview" readonly style="margin-top: 8px; font-size: 11px; color: var(--mu); display:none;">
+      </div>
+      ` : ''}
+
+      <!-- BIOMETRIC FACE ID & QUICK PIN SECURITY (Both Owner & Collector) -->
+      <div class="card" style="border-left: 4px solid var(--accent);">
+        <div class="card-title-row">
+          <div>
+            <h2 class="card-title">🪪 Face ID, Biometric & PIN Lock</h2>
+            <p style="font-size: 13px; color: var(--mu); margin-top: 2px;">
+              Unlock with your phone's Face ID / Fingerprint or a 4-digit app PIN.
+            </p>
+          </div>
+          <span class="role-badge ${hasBioEnrolled || hasPinEnrolled ? 'collector' : ''}">
+            ${hasBioEnrolled ? '✓ Biometric Active' : (hasPinEnrolled ? '🔒 PIN Active' : 'Not Configured')}
+          </span>
+        </div>
+
+        <div style="display:grid; gap:10px; margin-top:12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; padding:10px 12px; background:var(--card-subtle); border:1px solid var(--card-border); border-radius:var(--radius-sm);">
+            <div>
+              <strong style="font-size:13.5px;">Device Biometrics (Face ID / Touch ID / Fingerprint)</strong>
+              <div style="font-size:12px; color:var(--mu);">
+                ${bioSupported
+                  ? (hasBioEnrolled ? 'Enrolled on this device — tap Sign In with Face ID or unlock instantly.' : 'Supported on this browser/device. Enroll for 1-tap login & unlock.')
+                  : 'Hardware platform authenticator unavailable in this browser; use Quick 4-Digit PIN below.'}
+              </div>
+            </div>
+            <div style="display:flex; gap:8px;">
+              ${hasBioEnrolled
+                ? `<button class="btn btn-danger" id="btn-bio-remove" type="button" style="font-size:12.5px;">Disable Biometric</button>`
+                : `<button class="btn btn-primary" id="btn-bio-enroll" type="button" style="font-size:12.5px;" ${bioSupported ? '' : 'disabled'}>🪪 Enable Face ID / Fingerprint</button>`
+              }
+            </div>
+          </div>
+
+          <div style="padding:10px 12px; background:var(--card-subtle); border:1px solid var(--card-border); border-radius:var(--radius-sm);">
+            <strong style="font-size:13.5px;">Quick 4–6 Digit App Lock PIN</strong>
+            <div style="font-size:12px; color:var(--mu); margin-bottom:8px;">
+              Works on every laptop and phone like a mobile screen lock.
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              <input id="sec-pin-input" type="password" inputmode="numeric" maxlength="6" placeholder="${hasPinEnrolled ? 'Enter new PIN to update' : 'Set 4-6 digit PIN'}" style="max-width:190px; margin:0;">
+              <button class="btn btn-secondary" id="btn-save-pin" type="button" style="font-size:12.5px;">
+                ${hasPinEnrolled ? 'Update PIN' : 'Set App PIN'}
+              </button>
+              ${hasPinEnrolled ? `<button class="btn btn-outline" id="btn-lock-now" type="button" style="font-size:12.5px;">🔒 Lock Screen Now</button>` : ''}
+              ${hasPinEnrolled ? `<button class="btn btn-danger" id="btn-remove-pin" type="button" style="font-size:12.5px;">Remove PIN</button>` : ''}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      ${!isCollector ? `
       <!-- EXCEL SPREADSHEET BACKUPS SECTION -->
       <div class="card" style="border-left: 4px solid var(--success);">
         <div class="card-title-row">
@@ -178,30 +357,165 @@ const csv = (r: any[]) => {
           </details>
         </div>
       </div>
+      ` : ''}
 
       <!-- Account & License -->
       <div class="card">
         <div class="card-title-row">
           <div>
-            <h2 class="card-title">👤 Business Account & Session</h2>
+            <h2 class="card-title">👤 Account & Session</h2>
           </div>
-          <span class="badge tag-mode">👔 Workspace Owner</span>
+          <span class="role-badge ${isCollector ? 'collector' : 'owner'}">
+            ${isCollector ? '🧑‍💼 Field Collector' : '👔 Business Admin'}
+          </span>
         </div>
 
         <p style="font-size: 13px; color: var(--tx);">
-          Logged in as: <b>${esc(curUser?.email)}</b>
+          Logged in as: <b>${esc(curUser?.name || '')}</b> (${esc(curUser?.email)})
         </p>
+        ${isCollector ? `
+          <div style="margin-top:8px; font-size:12px; color:var(--mu);">
+            Workspace: <b>${esc(ws.name)}</b> · Area Scope: <b>${esc(perms.assigned_area || 'All Routes')}</b>
+          </div>
+        ` : ''}
 
         <div style="display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap;">
           <button class="btn btn-secondary" id="btn-logout" type="button" style="flex: 1 1 150px;">
             🚪 Sign Out
           </button>
-          <button class="btn btn-danger" id="btn-clear-cache" type="button" style="flex: 1 1 150px;">
-            🧹 Clear Cache & Reset App
-          </button>
+          ${!isCollector ? `
+            <button class="btn btn-danger" id="btn-clear-cache" type="button" style="flex: 1 1 150px;">
+              🧹 Clear Cache & Reset App
+            </button>
+          ` : ''}
         </div>
       </div>
     `;
+
+    // Staff Management Events (Business Admin)
+    document.getElementById('btn-add-staff')?.addEventListener('click', async () => {
+      if (!curUser) return;
+      const name = (document.getElementById('st-name') as HTMLInputElement).value.trim();
+      const phone = (document.getElementById('st-phone') as HTMLInputElement).value.trim();
+      const email = (document.getElementById('st-email') as HTMLInputElement).value.trim();
+      const pass = (document.getElementById('st-pass') as HTMLInputElement).value;
+      const assigned_area = (document.getElementById('st-area') as HTMLInputElement).value.trim();
+      const can_add_customer = (document.getElementById('st-perm-add') as HTMLInputElement).checked;
+      const can_view_ledger = (document.getElementById('st-perm-ledger') as HTMLInputElement).checked;
+
+      const res = await userManager.createStaffCollector(curUser, ws, name, email, phone, pass, {
+        can_collect: true,
+        can_add_customer,
+        can_view_ledger,
+        can_delete: false,
+        assigned_area: assigned_area || undefined,
+      });
+
+      if (!res.success) {
+        toast(res.error || 'Could not create collector', 'error');
+        return;
+      }
+      toast(`Collector ${name} created & authorized!`, 'success');
+      setTimeout(() => location.reload(), 400);
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-toggle-staff]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const uid = btn.dataset.toggleStaff;
+        const st = userManager.getUsers().find(u => u.id === uid && u.workspace_id === ws.id);
+        if (!st) return;
+        if (st.status === 'approved') userManager.rejectUser(st.id);
+        else userManager.approveUser(st.id, curUser?.id);
+        toast(`Collector ${st.name} updated.`, 'info');
+        setTimeout(() => location.reload(), 300);
+      });
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-del-staff]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const uid = btn.dataset.delStaff;
+        if (!uid || !confirm('Remove this field collector account permanently?')) return;
+        userManager.deleteUser(uid);
+        toast('Collector removed.', 'info');
+        setTimeout(() => location.reload(), 300);
+      });
+    });
+
+    // Mobile Sync Link Builder
+    const buildSyncUrl = () => {
+      const token = cloudSync.exportSyncBundle(ws.id);
+      const base = location.origin + location.pathname.replace(/[^/]*$/, 'index.html');
+      return `${base}?sync=${encodeURIComponent(token)}`;
+    };
+
+    document.getElementById('btn-copy-mobile-sync')?.addEventListener('click', async () => {
+      const url = buildSyncUrl();
+      const preview = document.getElementById('mobile-sync-url-preview') as HTMLInputElement | null;
+      if (preview) {
+        preview.style.display = 'block';
+        preview.value = url;
+      }
+      try {
+        await navigator.clipboard.writeText(url);
+        toast('Mobile Sync Link copied! Open it on your phone to sign in.', 'success');
+      } catch {
+        toast('Sync link generated below — copy and open on your phone.', 'info');
+      }
+    });
+
+    document.getElementById('btn-share-mobile-sync')?.addEventListener('click', async () => {
+      const url = buildSyncUrl();
+      if (navigator.share) {
+        try {
+          await navigator.share({ title: `${ws.name} — Mobile Login Sync`, text: 'Open this link on your phone to sync your workspace login.', url });
+        } catch { /* cancelled */ }
+      } else {
+        window.open(`https://wa.me/?text=${encodeURIComponent(`Open ${ws.name} on mobile:\n${url}`)}`, '_blank', 'noopener');
+      }
+    });
+
+    // Biometric & PIN Security Events
+    document.getElementById('btn-bio-enroll')?.addEventListener('click', async () => {
+      if (!curUser) return;
+      const res = await biometricAuth.enroll(curUser);
+      if (res.success) {
+        toast('Face ID / Fingerprint enrolled on this device!', 'success');
+        setTimeout(() => location.reload(), 400);
+      } else {
+        toast(res.error || 'Biometric enrollment failed.', 'error');
+      }
+    });
+
+    document.getElementById('btn-bio-remove')?.addEventListener('click', () => {
+      if (!curUser) return;
+      biometricAuth.removeEnrollment(curUser.email);
+      toast('Biometric unlock disabled on this device.', 'info');
+      setTimeout(() => location.reload(), 300);
+    });
+
+    document.getElementById('btn-save-pin')?.addEventListener('click', async () => {
+      if (!curUser) return;
+      const pin = (document.getElementById('sec-pin-input') as HTMLInputElement).value.trim();
+      if (!/^\d{4,6}$/.test(pin)) {
+        toast('Please enter a 4 to 6 digit numeric PIN.', 'error');
+        return;
+      }
+      await biometricAuth.setPin(curUser.id, pin);
+      toast('Quick App PIN saved!', 'success');
+      setTimeout(() => location.reload(), 400);
+    });
+
+    document.getElementById('btn-lock-now')?.addEventListener('click', () => {
+      biometricAuth.lockApp();
+      if (curUser) showAppLockOverlay(curUser);
+    });
+
+    document.getElementById('btn-remove-pin')?.addEventListener('click', () => {
+      if (!curUser) return;
+      biometricAuth.removePin(curUser.id);
+      toast('App PIN removed.', 'info');
+      setTimeout(() => location.reload(), 300);
+    });
 
     // Save workspace name
     document.getElementById('btn-save-name')?.addEventListener('click', () => {

@@ -2,6 +2,9 @@ import {
   db,
   userManager,
   authSession,
+  biometricAuth,
+  cloudSync,
+  isCloudEnabled,
   initTheme,
   toggleTheme,
   toast,
@@ -18,10 +21,27 @@ const isPendingParam = params.has('pending');
 const isSuspendedParam = params.has('suspended');
 const isClearedParam = params.has('cleared');
 const isClearAction = params.has('clear');
+const syncTokenParam = params.get('sync');
 
 // Automated clear via URL ?clear=1
 if (isClearAction) {
   clearAllBrowserData(true);
+}
+
+if (syncTokenParam) {
+  const res = cloudSync.importSyncBundle(syncTokenParam);
+  try {
+    const cleanUrl = new URL(location.href);
+    cleanUrl.searchParams.delete('sync');
+    history.replaceState(null, '', cleanUrl.pathname + cleanUrl.search);
+  } catch { /* ignore */ }
+  setTimeout(() => {
+    if (res.ok && res.count > 0) {
+      toast(`📲 Synced ${res.count} workspace account(s) to this device! Enter password or Face ID to sign in.`, 'success');
+    } else {
+      toast('Could not read device sync token. Please request a fresh Mobile Sync Link.', 'error');
+    }
+  }, 200);
 }
 
 if (isClearedParam) {
@@ -330,9 +350,21 @@ export const renderAuthPage = () => {
 
         <!-- 1. Client Sign In Form -->
         <form id="signin-form" onsubmit="return false;">
+          ${(() => {
+            const bioRecords = biometricAuth.getEnrolledRecords();
+            if (!bioRecords.length) return '';
+            const firstEmail = bioRecords[0].email;
+            return `
+              <button class="biometric-btn" id="btn-bio-signin" type="button" data-email="${esc(firstEmail)}">
+                <span>🪪</span>
+                <span>Unlock with Face ID / Fingerprint (${esc(firstEmail)})</span>
+              </button>
+            `;
+          })()}
+
           <div class="form-field">
-            <label for="si-email">Business Owner / Operator Email</label>
-            <input id="si-email" type="email" placeholder="owner@enterprise.com" required autofocus autocomplete="username">
+            <label for="si-email">Business Owner / Collector Email</label>
+            <input id="si-email" type="email" placeholder="owner@enterprise.com or collector@..." value="${esc(biometricAuth.getEnrolledRecords()[0]?.email || '')}" required autofocus autocomplete="username">
           </div>
 
           <div class="form-field">
@@ -416,6 +448,39 @@ export const renderAuthPage = () => {
     if (formSignUp) formSignUp.style.display = 'flex';
   });
 
+  // Biometric Sign In (Face ID / Touch ID / Fingerprint)
+  document.getElementById('btn-bio-signin')?.addEventListener('click', async () => {
+    const emailInput = (document.getElementById('si-email') as HTMLInputElement)?.value.trim().toLowerCase();
+    const res = await biometricAuth.authenticate(emailInput || undefined);
+    if (!res.success || !res.user) {
+      toast(res.error || 'Biometric verification failed. Please enter your password.', 'error');
+      return;
+    }
+    const user = res.user;
+    if (user.role === 'admin' && user.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()) {
+      location.href = 'admin.html';
+      return;
+    }
+    const allWorkspaces = db.getWorkspaces();
+    let ws = allWorkspaces.find(w =>
+      (user.workspace_id && w.id === user.workspace_id) ||
+      w.owner_id === user.id ||
+      w.owner_email?.toLowerCase() === user.email.toLowerCase()
+    );
+    if (!ws && user.role === 'owner' && user.business_name) {
+      ws = db.createFreshWorkspace(user.business_name, user.id, user.email);
+    }
+    if (ws) {
+      db.setCurrentWorkspace(ws);
+      toast(`Biometric verified! Welcome back, ${user.name}.`, 'success');
+      setTimeout(() => {
+        location.href = user.role === 'collector' ? 'today.html' : 'dashboard.html';
+      }, 250);
+    } else {
+      location.href = 'index.html?setup=1';
+    }
+  });
+
   // Handle Client Sign In (with Smart Super Admin Detection & Password Verification!)
   const handleSignIn = async () => {
     const email = (document.getElementById('si-email') as HTMLInputElement).value.trim().toLowerCase();
@@ -426,7 +491,7 @@ export const renderAuthPage = () => {
       return;
     }
 
-    // Authenticate credentials through core security engine
+    // Authenticate credentials through core security engine (also pulls cloud directory)
     const authRes = await userManager.verifyCredentials(email, pass);
 
     if (!authRes.success) {
@@ -437,7 +502,11 @@ export const renderAuthPage = () => {
         }, 300);
         return;
       }
-      toast(authRes.error || 'Authentication failed. Please verify your credentials.', 'error');
+      if ((authRes.error || '').includes('No account registered') && !isCloudEnabled()) {
+        toast('Account not found on this device. Open Settings → Mobile Sync Link on your laptop to link this phone.', 'error');
+      } else {
+        toast(authRes.error || 'Authentication failed. Please verify your credentials.', 'error');
+      }
       return;
     }
 
@@ -450,13 +519,13 @@ export const renderAuthPage = () => {
       return;
     }
 
-    // Client redirect: connect workspace directly
+    // Client / Collector redirect: connect workspace directly
     const allWorkspaces = db.getWorkspaces();
-    let ws = allWorkspaces.find(w => w.owner_id === user.id || w.owner_email?.toLowerCase() === user.email.toLowerCase());
-    if (!ws && user.workspace_id) {
-      ws = allWorkspaces.find(w => w.id === user.workspace_id);
+    let ws = allWorkspaces.find(w => w.id === user.workspace_id);
+    if (!ws) {
+      ws = allWorkspaces.find(w => w.owner_id === user.id || w.owner_email?.toLowerCase() === user.email.toLowerCase());
     }
-    if (!ws && user.business_name) {
+    if (!ws && user.role === 'owner' && user.business_name) {
       ws = db.createFreshWorkspace(user.business_name, user.id, user.email);
     }
 
@@ -464,7 +533,7 @@ export const renderAuthPage = () => {
       db.setCurrentWorkspace(ws);
       toast(`Welcome back, ${user.name}! Opening ${ws.name}...`, 'success');
       setTimeout(() => {
-        location.href = 'dashboard.html';
+        location.href = user.role === 'collector' ? 'today.html' : 'dashboard.html';
       }, 300);
     } else {
       setTimeout(() => {
@@ -547,5 +616,6 @@ function bindHeaderActions() {
 }
 
 (async () => {
+  await cloudSync.pullDirectory();
   renderAuthPage();
 })();

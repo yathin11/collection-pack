@@ -93,10 +93,51 @@ create table if not exists payments (
   amount numeric not null check (amount > 0),
   pay_mode text not null default 'cash' check (pay_mode in ('cash', 'upi', 'bank')),
   pay_type text not null default 'installment' check (pay_type in ('installment', 'partial', 'advance', 'settlement', 'penalty')),
-  by_user uuid default auth.uid(),
+  by_user text,
+  collected_by_name text,
   notes text,
   created_at timestamptz default now()
 );
+
+-- =============================================================
+-- Cross-Device Directory & Workspace Sync Tables (App Engine v2.4+)
+-- Supports Laptop <-> Mobile login & workspace sync
+-- =============================================================
+create table if not exists cm_users (
+  id text primary key,
+  email text unique not null,
+  name text not null,
+  phone text default '',
+  business_name text,
+  role text not null default 'owner' check (role in ('admin', 'owner', 'collector')),
+  status text not null default 'pending' check (status in ('pending', 'approved', 'rejected', 'active')),
+  password_hash text not null,
+  workspace_id text,
+  permissions jsonb,
+  created_at text,
+  approved_at text,
+  updated_at timestamptz default now()
+);
+
+create table if not exists cm_workspaces (
+  id text primary key,
+  name text not null,
+  owner_id text not null,
+  owner_email text not null,
+  daily_on boolean default true,
+  weekly_on boolean default true,
+  currency text default 'INR',
+  created_at text,
+  cloud_sync boolean default true,
+  last_cloud_backup text,
+  updated_at timestamptz default now()
+);
+
+alter table cm_users enable row level security;
+alter table cm_workspaces enable row level security;
+
+create policy "cm_users_public_sync" on cm_users for all using (true) with check (true);
+create policy "cm_workspaces_public_sync" on cm_workspaces for all using (true) with check (true);
 
 create table if not exists plan_days (
   id uuid primary key default gen_random_uuid(),

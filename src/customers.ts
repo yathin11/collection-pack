@@ -5,6 +5,8 @@ import {
   today,
   esc,
   db,
+  userManager,
+  getUserPermissions,
   $,
   Org,
   Customer,
@@ -16,7 +18,17 @@ import {
 (async () => {
   try {
     const org: Org = await boot();
-    const { customers, loans, rows } = await load();
+    const curUser = userManager.getCurrentUser();
+    const perms = getUserPermissions(curUser);
+    const loaded = await load();
+    const areaFilter = perms.assigned_area ? perms.assigned_area.toLowerCase() : '';
+    const customers = areaFilter
+      ? loaded.customers.filter(c => [c.area, c.village].some(v => (v || '').toLowerCase().includes(areaFilter)))
+      : loaded.customers;
+    const rows = areaFilter
+      ? loaded.rows.filter(r => [r.c.area, r.c.village].some(v => (v || '').toLowerCase().includes(areaFilter)))
+      : loaded.rows;
+    const loans = loaded.loans;
 
     const params = new URLSearchParams(location.search);
     const preCust = params.get('cust') || '';
@@ -35,6 +47,7 @@ import {
     if (!app) return;
 
     app.innerHTML = `
+      ${perms.can_add_customer ? `
       <!-- Add Customer / Main or Child Loan Form Accordion -->
       <details class="card" id="form-details" ${customers.length === 0 || preCust ? 'open' : ''}>
         <summary style="font-size: 16px; font-weight: 700; color: var(--tx); cursor: pointer; display: flex; align-items: center; justify-content: space-between;">
@@ -172,6 +185,13 @@ import {
           </div>
         </div>
       </details>
+      ` : `
+        <div class="card" style="border-left:4px solid var(--accent); padding:12px 16px;">
+          <div style="font-size:13px; color:var(--tx-secondary);">
+            🧑‍💼 <b>Collector View</b>${perms.assigned_area ? ` · Assigned Area: <b>${esc(perms.assigned_area)}</b>` : ''} — Directory is read-only. Contact Business Admin to issue or delete loans.
+          </div>
+        </div>
+      `}
 
       <!-- Customer Directory List & Search -->
       <div class="card" style="padding: 12px 16px;">
@@ -375,13 +395,17 @@ import {
                 <div class="action-links" style="margin-top: 12px;">
                   ${r.c.phone ? `<a class="action-chip" href="tel:${esc(r.c.phone)}">📞 Call</a>` : ''}
                   ${r.c.phone ? `<a class="action-chip" href="https://wa.me/91${esc(r.c.phone).replace(/\D/g,'').slice(-10)}" target="_blank" rel="noopener">💬 WhatsApp</a>` : ''}
-                  <a class="action-chip" href="ledger.html?c=${r.c.id}&loan=${r.l.id}">📒 Ledger</a>
-                  <button class="action-chip" data-add-child="${r.c.id}" data-parent-loan="${r.l.parent_loan_id || r.l.id}" type="button">
-                    ＋ Child Loan
-                  </button>
-                  <button class="action-chip btn-danger" data-del="${r.l.id}" type="button" style="margin-left: auto;">
-                    🗑️ Delete
-                  </button>
+                  ${perms.can_view_ledger ? `<a class="action-chip" href="ledger.html?c=${r.c.id}&loan=${r.l.id}">📒 Ledger</a>` : ''}
+                  ${perms.can_add_customer ? `
+                    <button class="action-chip" data-add-child="${r.c.id}" data-parent-loan="${r.l.parent_loan_id || r.l.id}" type="button">
+                      ＋ Child Loan
+                    </button>
+                  ` : ''}
+                  ${perms.can_delete ? `
+                    <button class="action-chip btn-danger" data-del="${r.l.id}" type="button" style="margin-left: auto;">
+                      🗑️ Delete
+                    </button>
+                  ` : ''}
                 </div>
               </div>
             `;

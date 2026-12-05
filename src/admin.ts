@@ -3,6 +3,10 @@ import {
   toggleTheme,
   userManager,
   adminSession,
+  cloudSync,
+  getStoredCloudConfig,
+  setStoredCloudConfig,
+  isCloudEnabled,
   db,
   toast,
   esc,
@@ -327,8 +331,11 @@ const renderAdminPortal = () => {
                 </div>
               </div>
 
-              <div style="display: flex; gap: 8px; flex-wrap: wrap; flex: 1 1 240px; justify-content: flex-end;">
-                <button class="btn btn-secondary" data-inspect-ws="${ws.id}" type="button" style="flex: 1 1 120px; font-size: 12.5px;">
+              <div style="display: flex; gap: 8px; flex-wrap: wrap; flex: 1 1 280px; justify-content: flex-end;">
+                <button class="btn btn-secondary" data-sync-ws="${ws.id}" type="button" style="flex: 1 1 120px; font-size: 12.5px;">
+                  📲 Mobile Sync Link
+                </button>
+                <button class="btn btn-secondary" data-inspect-ws="${ws.id}" type="button" style="flex: 1 1 110px; font-size: 12.5px;">
                   🔍 Audit Tenant
                 </button>
                 ${ownerUser ? `
@@ -410,6 +417,44 @@ const renderAdminPortal = () => {
       `}
     </div>
 
+    <!-- 4. CROSS-DEVICE CLOUD SYNC CONFIGURATION -->
+    <div class="card" style="border-left: 4px solid var(--accent);">
+      <div class="card-title-row">
+        <div>
+          <h2 class="card-title">☁️ Platform Cross-Device Cloud Sync</h2>
+          <p style="font-size: 12.5px; color: var(--mu); margin-top: 2px;">
+            Connect a Supabase project for automatic Laptop ↔ Phone account & workspace sync, or use per-tenant Mobile Sync Links above.
+          </p>
+        </div>
+        <span class="badge ${isCloudEnabled() ? 'badge-cloud' : 'badge-local'}">
+          ${isCloudEnabled() ? '☁️ Cloud Active' : '⚡ Local + Sync Link Mode'}
+        </span>
+      </div>
+
+      <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:10px; margin-top:10px;">
+        <div class="form-field">
+          <label for="adm-sb-url">Supabase Project URL</label>
+          <input id="adm-sb-url" placeholder="https://yourproject.supabase.co" value="${esc(getStoredCloudConfig().url)}">
+        </div>
+        <div class="form-field">
+          <label for="adm-sb-key">Supabase Public Anon Key</label>
+          <input id="adm-sb-key" type="password" placeholder="eyJ... / sb_publishable_..." value="${esc(getStoredCloudConfig().key)}">
+        </div>
+      </div>
+
+      <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
+        <button class="btn btn-primary" id="btn-adm-save-cloud" type="button" style="font-size:12.5px;">
+          💾 Save & Connect Supabase
+        </button>
+        <button class="btn btn-secondary" id="btn-adm-push-directory" type="button" style="font-size:12.5px;">
+          ☁️ Sync All Accounts to Cloud Now
+        </button>
+        <button class="btn btn-outline" id="btn-adm-copy-all-sync" type="button" style="font-size:12.5px;">
+          📲 Copy Master Device Sync Link
+        </button>
+      </div>
+    </div>
+
     <!-- Platform Maintenance Footer -->
     <footer class="saas-footer">
       <div>Platform Administration Console · Isolated Role</div>
@@ -420,6 +465,56 @@ const renderAdminPortal = () => {
       </div>
     </footer>
   `;
+
+  // Copy Per-Tenant Mobile Sync Link
+  document.querySelectorAll('[data-sync-ws]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const wsId = (btn as HTMLElement).dataset.syncWs;
+      if (!wsId) return;
+      const token = cloudSync.exportSyncBundle(wsId);
+      const base = location.origin + location.pathname.replace(/[^/]*$/, 'index.html');
+      const syncUrl = `${base}?sync=${encodeURIComponent(token)}`;
+      try {
+        await navigator.clipboard.writeText(syncUrl);
+        toast('📲 Mobile Sync Link copied! Open it on phone to activate login.', 'success');
+      } catch {
+        prompt('Copy & open this link on the mobile device:', syncUrl);
+      }
+    });
+  });
+
+  // Cloud Settings & Master Sync Link in Admin
+  document.getElementById('btn-adm-save-cloud')?.addEventListener('click', async () => {
+    const url = (document.getElementById('adm-sb-url') as HTMLInputElement).value.trim();
+    const key = (document.getElementById('adm-sb-key') as HTMLInputElement).value.trim();
+    setStoredCloudConfig(url, key);
+    await cloudSync.pullDirectory();
+    toast('Platform Supabase configuration saved & synced!', 'success');
+    renderAdminPortal();
+  });
+
+  document.getElementById('btn-adm-push-directory')?.addEventListener('click', async () => {
+    toast('Pushing directory accounts & workspaces to cloud...', 'info');
+    for (const u of userManager.getUsers()) {
+      await cloudSync.pushUser(u);
+    }
+    for (const w of db.getWorkspaces()) {
+      await cloudSync.pushWorkspace(w);
+    }
+    toast('All local accounts & workspaces synced to cloud!', 'success');
+  });
+
+  document.getElementById('btn-adm-copy-all-sync')?.addEventListener('click', async () => {
+    const token = cloudSync.exportSyncBundle();
+    const base = location.origin + location.pathname.replace(/[^/]*$/, 'index.html');
+    const syncUrl = `${base}?sync=${encodeURIComponent(token)}`;
+    try {
+      await navigator.clipboard.writeText(syncUrl);
+      toast('Master Device Sync Link copied! Open on phone to sync all clients.', 'success');
+    } catch {
+      prompt('Copy & open this Master Sync Link on the target phone:', syncUrl);
+    }
+  });
 
   // Approve / Reactivate
   document.querySelectorAll('[data-approve], [data-reactivate]').forEach(btn => {
@@ -506,5 +601,6 @@ const renderAdminPortal = () => {
 };
 
 (async () => {
+  await cloudSync.pullDirectory();
   renderAdminPortal();
 })();

@@ -10,6 +10,8 @@ import {
   endDate,
   rowHtml,
   bindPay,
+  userManager,
+  getUserPermissions,
   $,
   Row,
   toast,
@@ -18,6 +20,10 @@ import {
 (async () => {
   try {
     await boot();
+    const curUser = userManager.getCurrentUser();
+    const perms = getUserPermissions(curUser);
+    const isCollector = curUser?.role === 'collector';
+    const areaFilter = perms.assigned_area ? perms.assigned_area.toLowerCase() : '';
     const t = today();
 
     let data = await load(t);
@@ -26,7 +32,9 @@ import {
     const render = async () => {
       data = await load(t);
       pl = await planned(t);
-      const rows = data.rows;
+      const rows = areaFilter
+        ? data.rows.filter(r => [r.c.area, r.c.village].some(v => (v || '').toLowerCase().includes(areaFilter)))
+        : data.rows;
       const payments = data.payments;
 
       const list = todayList(rows, pl);
@@ -51,10 +59,37 @@ import {
       const riskTotal = sum(risk, r => r.outstanding);
       const totalLifetime = payments.reduce((s, p) => s + Number(p.amount), 0);
 
+      // Collector performance breakdown for Business Admin
+      const collectorMap = new Map<string, { name: string; cash: number; upi: number; bank: number; total: number; count: number }>();
+      todayPays.forEach(p => {
+        const key = p.by_user || 'owner';
+        const label = p.collected_by_name || (p.by_user ? 'Staff' : 'Owner / Direct');
+        const entry = collectorMap.get(key) || { name: label, cash: 0, upi: 0, bank: 0, total: 0, count: 0 };
+        const amt = Number(p.amount) || 0;
+        const m = p.pay_mode || 'cash';
+        if (m === 'upi') entry.upi += amt;
+        else if (m === 'bank') entry.bank += amt;
+        else entry.cash += amt;
+        entry.total += amt;
+        entry.count += 1;
+        collectorMap.set(key, entry);
+      });
+      const collectorStats = [...collectorMap.values()].sort((a, b) => b.total - a.total);
+
       const app = $('#app');
       if (!app) return;
 
       app.innerHTML = `
+        ${isCollector ? `
+          <div class="card" style="padding:10px 14px; border-left:4px solid var(--success); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <div style="font-size:13px;">
+              🧑‍💼 Signed in as Field Collector: <b>${esc(curUser?.name || '')}</b>
+            </div>
+            <span class="role-badge collector">
+              📍 ${esc(perms.assigned_area ? 'Area: ' + perms.assigned_area : 'All Routes')}
+            </span>
+          </div>
+        ` : ''}
         ${data.customers.length === 0 ? `
           <div class="card" style="border: 2px dashed var(--primary); background: var(--card); padding: 28px 20px; text-align: center; margin-bottom: 20px; border-radius: var(--radius-lg);">
             <div style="font-size: 40px; margin-bottom: 10px;">✨</div>
@@ -92,9 +127,11 @@ import {
             <a class="btn btn-primary" href="today.html" style="flex: 1 1 200px;">
               🚀 Start Today's Collection (${list.length} stops)
             </a>
-            <a class="btn btn-secondary" href="customers.html" style="flex: 1 1 120px;">
-              ＋ Add Loan
-            </a>
+            ${perms.can_add_customer ? `
+              <a class="btn btn-secondary" href="customers.html" style="flex: 1 1 120px;">
+                ＋ Add Loan
+              </a>
+            ` : ''}
             <a class="btn btn-secondary" href="route.html" style="flex: 1 1 120px;">
               🧭 Map Route
             </a>
@@ -165,6 +202,29 @@ import {
               : '<div style="text-align: center; padding: 20px 0; color: var(--mu);">No scheduled collections for today. Use <a href="plan.html" style="color:var(--primary); font-weight:600;">Plan day</a> to schedule stops.</div>')
           }
         </div>
+
+        ${!isCollector && collectorStats.length > 0 ? `
+          <div class="card" style="border-left: 4px solid var(--accent);">
+            <div class="card-title-row">
+              <h3 class="card-title">👥 Today's Collections by Staff</h3>
+              <a href="settings.html" style="font-size: 12.5px; font-weight: 600; color: var(--accent);">Manage Collectors →</a>
+            </div>
+            ${collectorStats.map(cs => `
+              <div class="staff-card" style="margin-bottom:6px;">
+                <div>
+                  <strong style="font-size:13.5px;">${esc(cs.name)}</strong>
+                  <div class="staff-card-meta">
+                    ${cs.count} receipt${cs.count === 1 ? '' : 's'}
+                    ${cs.cash ? ` · Cash ${money(cs.cash)}` : ''}
+                    ${cs.upi ? ` · UPI ${money(cs.upi)}` : ''}
+                    ${cs.bank ? ` · Bank ${money(cs.bank)}` : ''}
+                  </div>
+                </div>
+                <strong style="font-size:15px; color:var(--success);">${money(cs.total)}</strong>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
 
         <!-- Pending Overdue Attention Section -->
         <div class="card">
