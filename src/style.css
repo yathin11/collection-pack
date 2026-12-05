@@ -468,19 +468,22 @@ a {
   bottom: calc(10px + env(safe-area-inset-bottom, 0px));
   left: 12px;
   right: 12px;
-  height: 64px;
+  height: 66px;
   display: flex;
   justify-content: space-around;
   align-items: stretch;
+  gap: 4px;
   background: var(--nav-bg);
   background-image: var(--glass-gloss);
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--nav-border);
-  border-radius: 30px;
-  padding: 5px 7px;
+  border-radius: var(--radius-full);
+  padding: 6px;
   z-index: 1000;
-  box-shadow: var(--skeuo-shadow), var(--skeuo-bevel), 0 14px 36px rgba(0, 0, 0, 0.28);
+  box-shadow:
+    var(--skeuo-bevel),
+    0 18px 40px -6px rgba(0, 0, 0, 0.36);
   animation: sheetSlideUp 0.24s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
@@ -489,42 +492,43 @@ a {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: 2px;
   flex: 1;
   min-width: 0;
-  padding: 2px;
+  padding: 4px;
   color: var(--mu);
   text-decoration: none;
-  border-radius: 22px;
-  transition: transform 0.14s ease, background 0.15s ease, box-shadow 0.15s ease, color 0.15s ease;
+  border-radius: var(--radius-full);
+  transition: transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.18s ease, box-shadow 0.18s ease, color 0.18s ease;
   position: relative;
+  border: 1px solid transparent;
   -webkit-tap-highlight-color: transparent;
   user-select: none;
 }
 
 .nav-icon-wrap {
-  width: 34px;
-  height: 26px;
+  width: 30px;
+  height: 22px;
   display: flex;
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-full);
-  transition: all 0.15s ease;
+  transition: transform 0.16s ease;
 }
 
 .nav-svg {
-  width: 20px;
-  height: 20px;
+  width: 19px;
+  height: 19px;
   stroke: currentColor;
-  stroke-width: 1.8;
-  transition: transform 0.15s ease, stroke 0.15s ease;
+  stroke-width: 1.85;
+  transition: transform 0.16s ease, stroke 0.16s ease;
 }
 
 .nav-label {
   font-size: 10px;
   font-weight: 600;
-  letter-spacing: 0.01em;
-  transition: color 0.15s ease, font-weight 0.15s ease;
+  letter-spacing: 0.015em;
+  transition: color 0.16s ease, font-weight 0.16s ease;
   line-height: 1.1;
   white-space: nowrap;
   overflow: hidden;
@@ -532,47 +536,37 @@ a {
   max-width: 100%;
 }
 
-/* Active State with 3D Glossy Crystal Capsule */
+/* Active State: Pure 3D Glossy Crystal Capsule (Zero Top Line) */
 .nav-item.active {
-  color: var(--primary);
-  background: var(--card);
-  background-image: var(--glass-gloss);
-  border: 1px solid var(--card-border);
-  box-shadow: var(--skeuo-bevel), 0 4px 12px rgba(15, 23, 42, 0.18);
+  color: #ffffff;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.06) 48%, rgba(0, 0, 0, 0.14) 100%),
+    linear-gradient(135deg, #38bdf8 0%, #6366f1 55%, #8b5cf6 100%);
+  border-color: rgba(255, 255, 255, 0.42);
+  box-shadow:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.65),
+    0 6px 18px -2px var(--primary-glow);
 }
 
 .nav-item.active .nav-icon-wrap {
-  background: var(--primary-light);
-  box-shadow: inset 0 1px 2px rgba(29, 78, 216, 0.15);
+  background: transparent;
+  box-shadow: none;
 }
 
 .nav-item.active .nav-svg {
-  transform: scale(1.06);
-  stroke: var(--primary);
-  stroke-width: 2.2;
+  transform: translateY(-1px) scale(1.06);
+  stroke: #ffffff;
+  stroke-width: 2.15;
 }
 
 .nav-item.active .nav-label {
   font-weight: 700;
-  color: var(--primary);
-}
-
-/* Illuminated LED strip at top of active console switch */
-.nav-item.active::before {
-  content: '';
-  position: absolute;
-  top: 2px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 26px;
-  height: 2.5px;
-  background: var(--primary);
-  box-shadow: 0 0 6px var(--primary-glow);
-  border-radius: 4px;
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
 }
 
 .nav-item:active {
-  transform: translateY(1px) scale(0.96);
+  transform: scale(0.94);
 }
 
 @media (min-width: 860px) {
@@ -2282,8 +2276,8 @@ input::placeholder {
 
 .cm-modal-close {
   background: var(--card);
+  background-image: var(--glass-gloss);
   border: 1px solid var(--card-border);
-  border-bottom-width: 2px;
   box-shadow: var(--skeuo-bevel), var(--shadow-xs);
   color: var(--tx);
   width: 32px;
@@ -2600,23 +2594,24 @@ body.officer-ui .btn-primary:active {
 
 body.officer-ui .nav-item.active,
 body.officer-ui .header-nav-item.active {
-  color: var(--success);
+  color: #ffffff;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.32) 0%, rgba(255, 255, 255, 0.05) 48%, rgba(0, 0, 0, 0.14) 100%),
+    linear-gradient(135deg, #2dd4bf 0%, #10b981 55%, #059669 100%);
+  border-color: rgba(255, 255, 255, 0.42);
+  box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.6), 0 6px 18px -2px rgba(16, 185, 129, 0.48);
 }
 
 body.officer-ui .nav-item.active .nav-icon-wrap {
-  background: var(--success-light);
+  background: transparent;
 }
 
 body.officer-ui .nav-item.active .nav-svg {
-  stroke: var(--success);
+  stroke: #ffffff;
 }
 
 body.officer-ui .nav-item.active .nav-label {
-  color: var(--success);
-}
-
-body.officer-ui .nav-item.active::before {
-  background: var(--success);
+  color: #ffffff;
 }
 
 .shift-card {
