@@ -33,7 +33,7 @@ if (syncTokenParam) {
   }, 200);
 }
 
-async function renderOfficerPortal() {
+function renderOfficerPortal() {
   const app = document.getElementById('app');
   if (!app) return;
 
@@ -52,7 +52,7 @@ async function renderOfficerPortal() {
 
   const bioRecords = biometricAuth.getEnrolledRecords();
   const officerBio = bioRecords.find(r => r.role === 'collector') || bioRecords[0];
-  const bioSupported = await biometricAuth.isSupported();
+  const bioLikelySupported = typeof window !== 'undefined' && typeof PublicKeyCredential !== 'undefined';
   const defaultId = preOfficerId || officerBio?.email || '';
 
   app.innerHTML = `
@@ -91,7 +91,7 @@ async function renderOfficerPortal() {
           </div>
 
           <label style="display:flex; align-items:center; gap:8px; font-size:12.5px; color:var(--tx-secondary); margin: 4px 0 12px; cursor:pointer;">
-            <input type="checkbox" id="off-enroll-bio" style="width:17px; height:17px; accent-color:var(--success);" ${bioSupported && !officerBio ? 'checked' : ''}>
+            <input type="checkbox" id="off-enroll-bio" style="width:17px; height:17px; accent-color:var(--success);" ${bioLikelySupported && !officerBio ? 'checked' : ''}>
             <span>Save Face ID / Fingerprint unlock on this phone</span>
           </label>
 
@@ -179,10 +179,12 @@ async function renderOfficerPortal() {
 
     const user = authRes.user;
     const shouldEnroll = (document.getElementById('off-enroll-bio') as HTMLInputElement)?.checked;
-    if (shouldEnroll && bioSupported && !biometricAuth.hasEnrolledForEmail(user.email)) {
-      const bioRes = await biometricAuth.enroll(user);
-      if (bioRes.success) {
-        toast('Face ID / Fingerprint linked to this phone!', 'success');
+    if (shouldEnroll && !biometricAuth.hasEnrolledForEmail(user.email)) {
+      if (await biometricAuth.isSupported()) {
+        const bioRes = await biometricAuth.enroll(user);
+        if (bioRes.success) {
+          toast('Face ID / Fingerprint linked to this phone!', 'success');
+        }
       }
     }
     enterOfficerApp(user);
@@ -198,6 +200,6 @@ async function renderOfficerPortal() {
 }
 
 (async () => {
-  await cloudSync.pullDirectory();
-  await renderOfficerPortal();
+  renderOfficerPortal();
+  void cloudSync.pullDirectory();
 })();

@@ -634,6 +634,6 @@ function bindHeaderActions() {
 }
 
 (async () => {
-  await cloudSync.pullDirectory();
   renderAuthPage();
+  void cloudSync.pullDirectory();
 })();

@@ -729,6 +729,9 @@ export const biometricAuth = {
 // -------------------------------------------------------------
 // Multi-Device Cloud & Device-Sync Engine
 // -------------------------------------------------------------
+const withTimeout = <T>(p: PromiseLike<T>, ms = 2500): Promise<T | null> =>
+  Promise.race([Promise.resolve(p), new Promise<null>(res => setTimeout(() => res(null), ms))]);
+
 export const cloudSync = {
   async pushUser(user: UserAccount) {
     const client = getSupabase();
@@ -786,10 +789,15 @@ export const cloudSync = {
     const client = getSupabase();
     if (!client) return false;
     try {
-      const [uRes, wRes] = await Promise.all([
-        client.from('cm_users').select('*'),
-        client.from('cm_workspaces').select('*'),
-      ]);
+      const res = await withTimeout(
+        Promise.all([
+          client.from('cm_users').select('*'),
+          client.from('cm_workspaces').select('*'),
+        ]),
+        2500
+      );
+      if (!res) return false;
+      const [uRes, wRes] = res;
       if (uRes.data && Array.isArray(uRes.data)) {
         const localUsers = userManager.getUsers();
         const mergedMap = new Map<string, UserAccount>(localUsers.map(u => [u.id, u]));
@@ -816,13 +824,18 @@ export const cloudSync = {
     const client = getSupabase();
     if (!client || !wsId) return false;
     try {
-      const [cRes, lRes, pRes, plRes, shRes] = await Promise.all([
-        client.from('customers').select('*').eq('org_id', wsId),
-        client.from('loans').select('*').eq('org_id', wsId),
-        client.from('payments').select('*').eq('org_id', wsId),
-        client.from('plan_days').select('*').eq('org_id', wsId),
-        client.from('cm_shifts').select('*').eq('workspace_id', wsId),
-      ]);
+      const res = await withTimeout(
+        Promise.all([
+          client.from('customers').select('*').eq('org_id', wsId),
+          client.from('loans').select('*').eq('org_id', wsId),
+          client.from('payments').select('*').eq('org_id', wsId),
+          client.from('plan_days').select('*').eq('org_id', wsId),
+          client.from('cm_shifts').select('*').eq('workspace_id', wsId),
+        ]),
+        2500
+      );
+      if (!res) return false;
+      const [cRes, lRes, pRes, plRes, shRes] = res;
       if (cRes.data) {
         const rest = JSON.parse(localStorage.getItem(LS_KEYS.CUSTOMERS) || '[]').filter((x: any) => (x.workspace_id || x.org_id) !== wsId);
         localStorage.setItem(LS_KEYS.CUSTOMERS, JSON.stringify([...rest, ...cRes.data.map((c: any) => ({ ...c, workspace_id: wsId }))]));
@@ -1119,12 +1132,18 @@ export const userManager = {
       return { success: false, error: 'Invalid email or password. Please verify your credentials.' };
     }
 
-    // Attempt cloud pull first so newly approved or cross-device accounts are immediately recognized
-    await cloudSync.pullDirectory();
+    // Check local directory first for instant 0ms mobile login; only query cloud if missing or pending
+    const findUser = () =>
+      userManager.getUsers().find(
+        u => u.email.toLowerCase() === cleanEmail || (u.staff_code || '').toLowerCase() === cleanEmail
+      );
 
-    const user = userManager.getUsers().find(
-      u => u.email.toLowerCase() === cleanEmail || (u.staff_code || '').toLowerCase() === cleanEmail
-    );
+    let user = findUser();
+    if (!user || user.status === 'pending') {
+      await cloudSync.pullDirectory();
+      user = findUser();
+    }
+
     if (!user) {
       return { success: false, error: 'No account found on this device or cloud. Request access or sync from your primary device.' };
     }
@@ -1144,10 +1163,10 @@ export const userManager = {
       return { success: false, error: 'Your workspace access has been suspended. Please contact your Business Admin or support.', rejected: true, user };
     }
 
-    // Approved! Start session & pull workspace data if cloud active
+    // Approved! Start session & refresh workspace data non-blocking in background
     authSession.startSession(user);
     if (user.workspace_id) {
-      await cloudSync.pullWorkspaceData(user.workspace_id);
+      void cloudSync.pullWorkspaceData(user.workspace_id);
     }
     return { success: true, user };
   },
@@ -2043,8 +2062,8 @@ export async function boot(): Promise<Workspace> {
     return { id: '', name: 'Setup', owner_id: '', owner_email: '', daily_on: true, weekly_on: true, currency: 'INR', created_at: '', cloud_sync: false };
   }
 
-  // Sync latest workspace records from cloud if configured
-  await cloudSync.pullWorkspaceData(ws.id);
+  // Sync latest workspace records in background without blocking mobile render
+  void cloudSync.pullWorkspaceData(ws.id);
 
   // 7. Role-Based Route Authorization Guard & Dedicated Officer Field UI
   const perms = getUserPermissions(user);

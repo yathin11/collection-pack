@@ -601,6 +601,8 @@ const renderAdminPortal = () => {
 };
 
 (async () => {
-  await cloudSync.pullDirectory();
   renderAdminPortal();
+  cloudSync.pullDirectory().then(ok => {
+    if (ok) renderAdminPortal();
+  });
 })();
