@@ -22,6 +22,12 @@ import {
 initTheme();
 
 let inspectedWsId: string | null = null;
+let cloudHealthState: { checked: boolean; configured: boolean; reachable: boolean; url: string; reason?: string } = {
+  checked: false,
+  configured: isCloudEnabled(),
+  reachable: false,
+  url: getStoredCloudConfig().url,
+};
 
 const renderAdminPortal = () => {
   const app = document.getElementById('app');
@@ -29,24 +35,35 @@ const renderAdminPortal = () => {
 
   const admSess = adminSession.getAdminSession();
   const isSuperAdmin = !!(admSess && admSess.role === 'admin');
-  const needsLocalSetup = !isCloudEnabled() && !localAdminVault.get();
+  const cloudOfflineOrDisabled = !isCloudEnabled() || (cloudHealthState.checked && !cloudHealthState.reachable);
+  const needsLocalSetup = cloudOfflineOrDisabled && !localAdminVault.get();
 
   // 1. Strictly Private Platform Administration Gate (Server JWT or Local PBKDF2 Vault — zero hardcoded secrets)
   if (!isSuperAdmin) {
+    const statusBanner = cloudHealthState.checked
+      ? (cloudHealthState.configured
+        ? (cloudHealthState.reachable
+          ? `<div style="margin-bottom:14px; padding:9px 12px; border-radius:var(--radius-sm); background:var(--success-light); border:1px solid var(--success-border); color:var(--success-text); font-size:12px;">✓ Live Cloud Auth Connected (${esc(cloudHealthState.url)})</div>`
+          : `<div style="margin-bottom:14px; padding:10px 12px; border-radius:var(--radius-sm); background:var(--warning-light); border:1px solid var(--warning-border); color:var(--warning-text); font-size:12px;"><b>Cloud Host Unreachable:</b> ${esc(cloudHealthState.url)} (${esc(cloudHealthState.reason || 'DNS/Network failure')}). Using Local PBKDF2 Admin Vault mode until a live Supabase URL is connected.</div>`)
+        : `<div style="margin-bottom:14px; padding:9px 12px; border-radius:var(--radius-sm); background:var(--primary-light); border:1px solid var(--primary-border); color:var(--primary-text); font-size:12px;">Local PBKDF2 Admin Mode · Connect Supabase below for multi-device cloud sync.</div>`)
+      : '';
+
     app.innerHTML = `
       <div style="max-width: 440px; margin: 40px auto 0; padding: 0 4px;">
         <div class="saas-auth-card card-tint-primary">
           <div class="saas-auth-header">
-            <div style="width: 48px; height: 48px; border-radius: 10px; background: var(--primary); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 22px; margin: 0 auto 12px;">
+            <div style="width: 48px; height: 48px; border-radius: 14px; background: var(--primary); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 22px; margin: 0 auto 12px;">
               🛡️
             </div>
             <h2 class="saas-auth-title">${needsLocalSetup ? 'Initialize Platform Admin' : 'Platform Administration'}</h2>
             <p class="saas-auth-subtitle">
               ${needsLocalSetup
-                ? 'First-run security setup: create your local Administrator credentials (salted PBKDF2) or connect Supabase Auth below.'
+                ? 'First-run security setup: create your local Administrator credentials (salted PBKDF2) or connect a live Supabase project below.'
                 : 'Authorized console for tenant rental licensing, provisioning, and security oversight.'}
             </p>
           </div>
+
+          ${statusBanner}
 
           <form id="admin-login-form" onsubmit="return false;">
             <div class="form-field">
@@ -60,30 +77,41 @@ const renderAdminPortal = () => {
             </div>
 
             <button class="btn btn-primary btn-block" id="btn-admin-login" type="submit" style="margin-top: 8px; padding: 12px;">
-              ${needsLocalSetup ? '🔐 Create Admin & Enter Console' : 'Sign In to Admin Console'}
+              ${needsLocalSetup ? 'Create Admin & Enter Console' : 'Sign In to Admin Console'}
             </button>
           </form>
 
           <details style="margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--card-border);">
             <summary style="font-size: 12px; font-weight: 600; color: var(--mu); cursor: pointer;">
-              ☁️ Connect Supabase Server Auth (Optional)
+              Cloud Connection & ID Reset Options
             </summary>
             <div style="margin-top: 10px; display: grid; gap: 8px;">
               <input id="gate-sb-url" placeholder="https://yourproject.supabase.co" value="${esc(getStoredCloudConfig().url)}">
               <input id="gate-sb-key" type="password" placeholder="Supabase Public Anon Key" value="${esc(getStoredCloudConfig().key)}">
-              <button class="btn btn-secondary" id="btn-gate-save-sb" type="button" style="font-size: 12px;">Save Supabase Connection</button>
+              <button class="btn btn-secondary" id="btn-gate-save-sb" type="button" style="font-size: 12px;">Save & Test Supabase Connection</button>
+              <button class="btn btn-danger" id="btn-gate-wipe-all" type="button" style="font-size: 12px;">Erase All Local Browser IDs & Re-Initialize</button>
             </div>
           </details>
         </div>
       </div>
     `;
 
-    document.getElementById('btn-gate-save-sb')?.addEventListener('click', () => {
+    document.getElementById('btn-gate-save-sb')?.addEventListener('click', async () => {
       const url = (document.getElementById('gate-sb-url') as HTMLInputElement).value.trim();
       const key = (document.getElementById('gate-sb-key') as HTMLInputElement).value.trim();
       setStoredCloudConfig(url, key);
-      toast('Supabase config updated!', 'success');
+      const h = await cloudSync.checkHealth();
+      cloudHealthState = { checked: true, ...h };
+      toast(h.reachable ? 'Connected to live Supabase!' : `Saved, but host unreachable (${h.reason || 'check URL'})`, h.reachable ? 'success' : 'error');
       renderAdminPortal();
+    });
+
+    document.getElementById('btn-gate-wipe-all')?.addEventListener('click', () => {
+      if (confirm('Erase ALL local client IDs, workspaces, lockouts, and saved admin vault in this browser?')) {
+        clearAllBrowserData(false);
+        toast('All local browser IDs erased. Set your fresh Admin credentials now.', 'info');
+        renderAdminPortal();
+      }
     });
 
     const handleAdminLogin = async () => {
@@ -401,6 +429,11 @@ const renderAdminPortal = () => {
         <div>
           <h2 class="card-title">Registered Business Accounts (${clientUsers.length})</h2>
         </div>
+        ${clientUsers.length > 0 ? `
+          <button class="btn btn-danger" id="btn-purge-all-clients" type="button" style="font-size: 12px; padding: 6px 12px; min-height: 34px;">
+            Delete All Client & Staff IDs
+          </button>
+        ` : ''}
       </div>
 
       ${clientUsers.length > 0 ? `
@@ -456,13 +489,15 @@ const renderAdminPortal = () => {
     <div class="card card-tint-primary">
       <div class="card-title-row">
         <div>
-          <h2 class="card-title">☁️ Platform Cross-Device Cloud Sync</h2>
+          <h2 class="card-title">Platform Cross-Device Cloud Sync</h2>
           <p style="font-size: 12.5px; color: var(--mu); margin-top: 2px;">
-            Connect a Supabase project for automatic Laptop ↔ Phone account & workspace sync, or use per-tenant Mobile Sync Links above.
+            Connect a live Supabase project for automatic Laptop ↔ Phone account & workspace sync, or use per-tenant Mobile Sync Links above.
           </p>
         </div>
-        <span class="badge ${isCloudEnabled() ? 'badge-cloud' : 'badge-local'}">
-          ${isCloudEnabled() ? '☁️ Cloud Active' : '⚡ Local + Sync Link Mode'}
+        <span class="badge ${cloudHealthState.reachable ? 'badge-cloud' : 'badge-local'}">
+          ${cloudHealthState.checked
+            ? (cloudHealthState.reachable ? 'Live Cloud Connected' : (cloudHealthState.configured ? `Host Unreachable (${cloudHealthState.reason || 'Error'})` : 'Local Mode'))
+            : (isCloudEnabled() ? 'Checking Cloud...' : 'Local Mode')}
         </span>
       </div>
 
@@ -479,13 +514,16 @@ const renderAdminPortal = () => {
 
       <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
         <button class="btn btn-primary" id="btn-adm-save-cloud" type="button" style="font-size:12.5px;">
-          💾 Save & Connect Supabase
+          Save & Connect Supabase
+        </button>
+        <button class="btn btn-secondary" id="btn-adm-test-cloud" type="button" style="font-size:12.5px;">
+          Test Live Fetch Now
         </button>
         <button class="btn btn-secondary" id="btn-adm-push-directory" type="button" style="font-size:12.5px;">
-          ☁️ Sync All Accounts to Cloud Now
+          Sync Accounts to Cloud
         </button>
         <button class="btn btn-outline" id="btn-adm-copy-all-sync" type="button" style="font-size:12.5px;">
-          📲 Copy Master Device Sync Link
+          Copy Master Device Sync Link
         </button>
       </div>
     </div>
@@ -552,9 +590,34 @@ const renderAdminPortal = () => {
     const url = (document.getElementById('adm-sb-url') as HTMLInputElement).value.trim();
     const key = (document.getElementById('adm-sb-key') as HTMLInputElement).value.trim();
     setStoredCloudConfig(url, key);
-    await cloudSync.pullDirectory();
-    toast('Platform Supabase configuration saved & synced!', 'success');
+    const h = await cloudSync.checkHealth();
+    cloudHealthState = { checked: true, ...h };
+    if (h.reachable) await cloudSync.pullDirectory();
+    toast(h.reachable ? 'Platform Supabase connected & synced!' : `Saved, but host unreachable (${h.reason || 'Error'})`, h.reachable ? 'success' : 'error');
     renderAdminPortal();
+  });
+
+  document.getElementById('btn-adm-test-cloud')?.addEventListener('click', async () => {
+    toast('Testing live cloud connection...', 'info');
+    const h = await cloudSync.checkHealth();
+    cloudHealthState = { checked: true, ...h };
+    const pulled = h.reachable ? await cloudSync.pullDirectory() : false;
+    toast(
+      h.reachable
+        ? (pulled ? 'Live Supabase reachable & directory synced!' : 'Supabase reachable, but cm_users fetch failed (run supabase/schema.sql).')
+        : `Cannot reach ${h.url || 'Supabase'}: ${h.reason || 'Unknown error'}`,
+      h.reachable && pulled ? 'success' : 'error'
+    );
+    renderAdminPortal();
+  });
+
+  document.getElementById('btn-purge-all-clients')?.addEventListener('click', () => {
+    if (confirm('PERMANENTLY delete ALL non-admin Client & Staff IDs and all their workspaces from this device and cloud queue?')) {
+      const removed = userManager.purgeAllClientIds();
+      inspectedWsId = null;
+      toast(`Deleted ${removed} client/staff account(s) cleanly.`, 'info');
+      renderAdminPortal();
+    }
   });
 
   document.getElementById('btn-adm-push-directory')?.addEventListener('click', async () => {
@@ -666,7 +729,10 @@ const renderAdminPortal = () => {
 
 (async () => {
   renderAdminPortal();
-  cloudSync.pullDirectory().then(ok => {
-    if (ok) renderAdminPortal();
-  });
+  const h = await cloudSync.checkHealth();
+  cloudHealthState = { checked: true, ...h };
+  if (h.reachable) {
+    await cloudSync.pullDirectory();
+  }
+  renderAdminPortal();
 })();

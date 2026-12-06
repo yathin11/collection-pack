@@ -397,6 +397,33 @@ create policy "audit_select" on audit_logs for select using (
   is_admin() or is_ws_owner(workspace_id)
 );
 
+-- Auto-sync new Supabase Auth signups into cm_users even before email confirmation
+create or replace function handle_new_auth_user() returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  perform set_config('app.bypass_user_guard', 'on', true);
+  insert into cm_users (id, email, name, phone, business_name, role, status, email_verified)
+  values (
+    new.id::text,
+    lower(coalesce(new.email, '')),
+    coalesce(nullif(trim(new.raw_user_meta_data->>'name'), ''), split_part(coalesce(new.email, 'user'), '@', 1)),
+    coalesce(new.raw_user_meta_data->>'phone', ''),
+    coalesce(new.raw_user_meta_data->>'business_name', 'My Collection Business'),
+    'owner',
+    'pending',
+    new.email_confirmed_at is not null
+  )
+  on conflict (id) do update set
+    email_verified = excluded.email_verified;
+  perform set_config('app.bypass_user_guard', 'off', true);
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function handle_new_auth_user();
+
 -- =============================================================
 -- ADMIN BOOTSTRAP STEP (Run ONCE manually with your admin email):
 -- After signing up your admin user via Supabase Auth or login page:

@@ -659,6 +659,9 @@ export function clearAllBrowserData(reload = true) {
       'cm_biometric_creds',
       'cm_quick_pins',
       'cm_app_locked',
+      'cm_app_hidden_at',
+      'cm_local_admin_vault',
+      'cm_rate_limits',
       'cm_theme',
       'cm_cloud_url',
       'cm_cloud_key',
@@ -705,7 +708,7 @@ export const adminSession = {
     try {
       const sess: ActiveSession = JSON.parse(raw);
       if (sess.role !== 'admin' || !sess.email || !sess.token) return null;
-      if (!isCloudEnabled()) {
+      if (!isCloudEnabled() || sess.userId === 'user_local_admin') {
         const v = localAdminVault.get();
         if (!v || v.email !== sess.email.toLowerCase()) return null;
       }
@@ -1362,6 +1365,34 @@ export const cloudSync = {
     }
   },
 
+  async checkHealth(): Promise<{ configured: boolean; reachable: boolean; url: string; reason?: string }> {
+    const cfg = getStoredCloudConfig();
+    if (!cfg.url || !cfg.key || cfg.url.includes('YOUR-PROJECT') || !cfg.url.startsWith('http')) {
+      return { configured: false, reachable: false, url: '', reason: 'Not configured' };
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3200);
+    try {
+      const res = await fetch(`${cfg.url.replace(/\/+$/, '')}/auth/v1/health`, {
+        headers: { apikey: cfg.key },
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+      if (res.ok || res.status === 401 || res.status === 403) {
+        return { configured: true, reachable: true, url: cfg.url };
+      }
+      return { configured: true, reachable: false, url: cfg.url, reason: `HTTP ${res.status}` };
+    } catch (err: any) {
+      clearTimeout(timer);
+      return {
+        configured: true,
+        reachable: false,
+        url: cfg.url,
+        reason: err?.name === 'AbortError' ? 'Connection timed out' : 'Host unreachable / DNS error',
+      };
+    }
+  },
+
   async syncNow(wsId?: string): Promise<boolean> {
     const id = wsId || db.getCurrentWorkspace()?.id;
     await cloudSync.flushQueue();
@@ -1753,43 +1784,105 @@ export const userManager = {
     return true;
   },
 
+  purgeAllClientIds(): number {
+    if (!adminSession.getAdminSession()) return 0;
+    const allUsers = userManager.getUsers();
+    const clients = allUsers.filter(u => u.role !== 'admin');
+    clients.forEach(c => cloudSync.deleteUser(c.id));
+    db.getWorkspaces().forEach(w => {
+      cloudSync.enqueue({ table: 'cm_workspaces', op: 'delete', id: w.id });
+    });
+    localStorage.setItem(LS_KEYS.USERS_DIRECTORY, JSON.stringify(allUsers.filter(u => u.role === 'admin')));
+    [
+      LS_KEYS.WORKSPACES,
+      LS_KEYS.CURRENT_WORKSPACE,
+      LS_KEYS.CUSTOMERS,
+      LS_KEYS.LOANS,
+      LS_KEYS.PAYMENTS,
+      LS_KEYS.PLAN_DAYS,
+      LS_KEYS.SHIFTS,
+      LS_KEYS.INVITES,
+      LS_KEYS.CURRENT_USER,
+      BIO_STORAGE_KEY,
+      PIN_STORAGE_KEY,
+      'cm_auth_session',
+    ].forEach(k => localStorage.removeItem(k));
+    sessionStorage.removeItem('cm_auth_session');
+    auditLog.log('purge_all_client_ids', 'all', { count: clients.length });
+    return clients.length;
+  },
+
   async registerNewUser(email: string, name: string, phone = '', business_name = '', password = ''): Promise<UserAccount> {
     const cleanEmail = email.trim().toLowerCase();
+    const adminVault = localAdminVault.get();
+    if (adminVault && adminVault.email === cleanEmail) {
+      throw new Error('This email is reserved for Platform Administration. Use a different business email for Client access.');
+    }
+
     const client = getSupabase();
     if (client && password) {
-      const { data, error } = await client.auth.signUp({ email: cleanEmail, password });
-      if (error) throw new Error(error.message);
-      const authId = data.user?.id || uid();
-      const user: UserAccount = {
-        id: authId,
-        email: cleanEmail,
-        name: name.trim() || cleanEmail.split('@')[0],
-        phone: phone.trim(),
-        business_name: business_name.trim() || 'My Collection Business',
-        role: 'owner',
-        status: 'pending',
-        workspace_id: null,
-        permissions: DEFAULT_OWNER_PERMISSIONS,
-        created_at: new Date().toISOString(),
-        email_verified: false,
-      };
-      await client.from('cm_users').upsert({
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        phone: user.phone || '',
-        business_name: user.business_name || '',
-        role: 'owner',
-        status: 'pending',
-        workspace_id: null,
-        permissions: DEFAULT_OWNER_PERMISSIONS,
-        created_at: user.created_at,
-      });
-      const list = userManager.getUsers();
-      list.push(user);
-      localStorage.setItem(LS_KEYS.USERS_DIRECTORY, JSON.stringify(list));
-      auditLog.log('register_owner', user.id, { email: cleanEmail });
-      return user;
+      let signUpData: any = null;
+      let signUpErr: any = null;
+      let networkDown = false;
+      try {
+        const res = await client.auth.signUp({
+          email: cleanEmail,
+          password,
+          options: {
+            data: {
+              name: name.trim() || cleanEmail.split('@')[0],
+              phone: phone.trim(),
+              business_name: business_name.trim() || 'My Collection Business',
+            },
+          },
+        });
+        signUpData = res.data;
+        signUpErr = res.error;
+      } catch (e: any) {
+        networkDown = true;
+        signUpErr = e;
+      }
+
+      const errMsg = String(signUpErr?.message || '').toLowerCase();
+      if (signUpErr && !networkDown && !errMsg.includes('fetch') && !errMsg.includes('network')) {
+        throw new Error(signUpErr.message);
+      }
+
+      if (!networkDown && signUpData?.user && !signUpErr) {
+        const authId = signUpData.user.id;
+        const user: UserAccount = {
+          id: authId,
+          email: cleanEmail,
+          name: name.trim() || cleanEmail.split('@')[0],
+          phone: phone.trim(),
+          business_name: business_name.trim() || 'My Collection Business',
+          role: 'owner',
+          status: 'pending',
+          workspace_id: null,
+          permissions: DEFAULT_OWNER_PERMISSIONS,
+          created_at: new Date().toISOString(),
+          email_verified: !!signUpData.session,
+        };
+        if (signUpData.session) {
+          await client.from('cm_users').upsert({
+            id: user.id,
+            email: user.email,
+            name: user.name,
+            phone: user.phone || '',
+            business_name: user.business_name || '',
+            role: 'owner',
+            status: 'pending',
+            workspace_id: null,
+            permissions: DEFAULT_OWNER_PERMISSIONS,
+            created_at: user.created_at,
+          });
+        }
+        const list = userManager.getUsers().filter(u => u.email.toLowerCase() !== cleanEmail);
+        list.push(user);
+        localStorage.setItem(LS_KEYS.USERS_DIRECTORY, JSON.stringify(list));
+        auditLog.log('register_owner', user.id, { email: cleanEmail });
+        return user;
+      }
     }
 
     await cloudSync.pullDirectory();
@@ -1829,51 +1922,105 @@ export const userManager = {
         u => u.email.toLowerCase() === cleanId || (u.staff_code || '').toLowerCase() === cleanId
       );
 
-    // 1. Server-Verified Supabase Auth JWT path (when Supabase cloud is active)
+    // 1. Server-Verified Supabase Auth JWT path (when Supabase cloud is active & reachable)
+    let cloudUnreachable = !isCloudEnabled();
     const client = getSupabase();
     if (client) {
       const localMatch = findLocal();
       const loginEmail = cleanId.includes('@') ? cleanId : (localMatch?.email || '');
       if (loginEmail) {
-        const authRes = await withTimeout(client.auth.signInWithPassword({ email: loginEmail, password: pass }), 4000);
-        if (authRes && !authRes.error && authRes.data?.user) {
-          const profRes = await withTimeout(client.from('cm_users').select('*').eq('id', authRes.data.user.id).single(), 3500);
-          const remoteUser = profRes?.data as UserAccount | undefined;
-          if (remoteUser) {
-            rateLimiter.reset(rlScope);
-            if (remoteUser.role === 'admin' && remoteUser.status === 'approved') {
-              adminSession.startAdminSession(remoteUser.email, remoteUser.id);
-              auditLog.log('admin_login', remoteUser.id, { email: remoteUser.email });
-              return { success: true, user: remoteUser };
+        let authRes: any = null;
+        let authThrew = false;
+        try {
+          authRes = await withTimeout(client.auth.signInWithPassword({ email: loginEmail, password: pass }), 4000);
+        } catch {
+          authThrew = true;
+        }
+        const errText = String(authRes?.error?.message || '').toLowerCase();
+        if (!authRes || authThrew || errText.includes('fetch') || errText.includes('network')) {
+          cloudUnreachable = true;
+        } else if (!authRes.error && authRes.data?.user) {
+          let remoteUser: UserAccount | undefined;
+          try {
+            const profRes = await withTimeout(client.from('cm_users').select('*').eq('id', authRes.data.user.id).single(), 3500);
+            remoteUser = profRes?.data as UserAccount | undefined;
+          } catch {}
+
+          // Auto-bootstrap cm_users profile if auth succeeded after email confirmation
+          if (!remoteUser) {
+            const meta = (authRes.data.user.user_metadata || {}) as Record<string, any>;
+            const bootstrapped: UserAccount = {
+              id: authRes.data.user.id,
+              email: (authRes.data.user.email || loginEmail).toLowerCase(),
+              name: String(meta.name || loginEmail.split('@')[0]),
+              phone: String(meta.phone || ''),
+              business_name: String(meta.business_name || 'My Collection Business'),
+              role: 'owner',
+              status: 'pending',
+              workspace_id: null,
+              permissions: DEFAULT_OWNER_PERMISSIONS,
+              created_at: new Date().toISOString(),
+              email_verified: true,
+            };
+            try {
+              await client.from('cm_users').upsert({
+                id: bootstrapped.id,
+                email: bootstrapped.email,
+                name: bootstrapped.name,
+                phone: bootstrapped.phone || '',
+                business_name: bootstrapped.business_name || '',
+                role: 'owner',
+                status: 'pending',
+                workspace_id: null,
+                permissions: DEFAULT_OWNER_PERMISSIONS,
+                created_at: bootstrapped.created_at,
+                email_verified: true,
+              });
+              const checkAgain = await withTimeout(client.from('cm_users').select('*').eq('id', bootstrapped.id).single(), 2500);
+              remoteUser = (checkAgain?.data as UserAccount | undefined) || bootstrapped;
+            } catch {
+              remoteUser = bootstrapped;
             }
-            if (remoteUser.status === 'pending') {
-              return { success: false, error: 'Your workspace activation is currently pending verification.', pending: true, user: remoteUser };
-            }
-            if (remoteUser.status === 'rejected') {
-              return { success: false, error: 'Your workspace access has been suspended. Please contact your Business Admin.', rejected: true, user: remoteUser };
-            }
-            userManager.saveUser(remoteUser);
-            authSession.startSession(remoteUser);
-            await cloudSync.pullDirectory();
-            if (remoteUser.workspace_id) void cloudSync.pullWorkspaceData(remoteUser.workspace_id);
-            auditLog.log('login_success', remoteUser.id, { role: remoteUser.role, method: 'jwt' }, remoteUser.workspace_id);
+          }
+
+          rateLimiter.reset(rlScope);
+          if (remoteUser.role === 'admin' && remoteUser.status === 'approved') {
+            adminSession.startAdminSession(remoteUser.email, remoteUser.id);
+            auditLog.log('admin_login', remoteUser.id, { email: remoteUser.email });
             return { success: true, user: remoteUser };
           }
-        } else if (authRes?.error && !localMatch?.password_hash) {
-          const fail = rateLimiter.recordFailure(rlScope);
-          auditLog.log('login_failed', cleanId, { remaining: fail.remaining });
-          return {
-            success: false,
-            error: fail.locked
-              ? `Account temporarily locked for 5 minutes due to multiple failed attempts.`
-              : `Invalid credentials. (${fail.remaining} attempts left before lockout)`,
-          };
+          if (remoteUser.status === 'pending') {
+            return { success: false, error: 'Your workspace activation is currently pending verification.', pending: true, user: remoteUser };
+          }
+          if (remoteUser.status === 'rejected') {
+            return { success: false, error: 'Your workspace access has been suspended. Please contact your Business Admin.', rejected: true, user: remoteUser };
+          }
+          userManager.saveUser(remoteUser);
+          authSession.startSession(remoteUser);
+          await cloudSync.pullDirectory();
+          if (remoteUser.workspace_id) void cloudSync.pullWorkspaceData(remoteUser.workspace_id);
+          auditLog.log('login_success', remoteUser.id, { role: remoteUser.role, method: 'jwt' }, remoteUser.workspace_id);
+          return { success: true, user: remoteUser };
+        } else if (authRes?.error) {
+          if (errText.includes('email not confirmed')) {
+            return { success: false, error: 'Please confirm your email link first (or disable Email Confirmation in Supabase Auth settings).' };
+          }
+          if (!localMatch?.password_hash) {
+            const fail = rateLimiter.recordFailure(rlScope);
+            auditLog.log('login_failed', cleanId, { remaining: fail.remaining });
+            return {
+              success: false,
+              error: fail.locked
+                ? `Account temporarily locked for 5 minutes due to multiple failed attempts.`
+                : `Invalid email or password. (${fail.remaining} attempts left before lockout)`,
+            };
+          }
         }
       }
     }
 
-    // 2. Local Offline / Salted PBKDF2 fallback
-    if (!isCloudEnabled()) {
+    // 2. Local Offline / Salted PBKDF2 fallback (when cloud is disabled or host is unreachable)
+    if (cloudUnreachable) {
       const admOk = await localAdminVault.verify(cleanId, pass);
       if (admOk) {
         rateLimiter.reset(rlScope);
@@ -1904,7 +2051,9 @@ export const userManager = {
         success: false,
         error: fail.locked
           ? 'Too many failed attempts. Locked for 5 minutes.'
-          : 'No account found on this device or cloud. Request access or use your Officer Invite Link.',
+          : (cloudUnreachable && isCloudEnabled()
+            ? 'Cloud database host is currently unreachable & account is not cached on this device. Open /admin to check Cloud Sync.'
+            : 'No account found on this device or cloud. Request access or use your Officer Invite Link.'),
       };
     }
 
@@ -1949,21 +2098,49 @@ export const userManager = {
 
     const client = getSupabase();
     if (client) {
-      const { data, error } = await client.auth.signInWithPassword({ email: cleanEmail, password: pass });
-      if (error || !data.user) {
+      let authRes: any = null;
+      let netErr = false;
+      try {
+        authRes = await withTimeout(client.auth.signInWithPassword({ email: cleanEmail, password: pass }), 4000);
+      } catch {
+        netErr = true;
+      }
+      const errMsg = String(authRes?.error?.message || '').toLowerCase();
+      if (!authRes || netErr || errMsg.includes('fetch') || errMsg.includes('network')) {
+        // Cloud host unreachable: fall back strictly to PBKDF2 localAdminVault if initialized
+        const okLocal = await localAdminVault.verify(cleanEmail, pass);
+        if (okLocal) {
+          rateLimiter.reset('admin_login');
+          adminSession.startAdminSession(cleanEmail, 'user_local_admin');
+          auditLog.log('admin_login_local_fallback', 'user_local_admin', { email: cleanEmail });
+          return { ok: true };
+        }
+        return {
+          ok: false,
+          error: localAdminVault.get()
+            ? 'Cloud host unreachable and local vault credentials do not match.'
+            : 'Configured Supabase host is unreachable. Use Reset / Local Admin Setup or enter a live Supabase URL below.',
+        };
+      }
+
+      if (authRes.error || !authRes.data?.user) {
+        if (errMsg.includes('email not confirmed')) {
+          return { ok: false, error: 'Admin email is not confirmed yet in Supabase Auth.' };
+        }
         const fail = rateLimiter.recordFailure('admin_login');
         auditLog.log('admin_login_failed', cleanEmail, { remaining: fail.remaining });
         return { ok: false, error: fail.locked ? 'Locked for 5 minutes.' : `Invalid administrator credentials (${fail.remaining} left).` };
       }
-      const { data: prof } = await client.from('cm_users').select('*').eq('id', data.user.id).single();
+
+      const { data: prof } = await client.from('cm_users').select('*').eq('id', authRes.data.user.id).single();
       if (!prof || prof.role !== 'admin' || prof.status !== 'approved') {
         await client.auth.signOut();
-        return { ok: false, error: 'This account does not have platform administrator privileges.' };
+        return { ok: false, error: `Signed in to Auth, but cm_users row for ${cleanEmail} is missing role='admin' & status='approved'.` };
       }
       rateLimiter.reset('admin_login');
-      adminSession.startAdminSession(cleanEmail, data.user.id);
+      adminSession.startAdminSession(cleanEmail, authRes.data.user.id);
       await cloudSync.pullDirectory();
-      auditLog.log('admin_login_success', data.user.id, { email: cleanEmail });
+      auditLog.log('admin_login_success', authRes.data.user.id, { email: cleanEmail });
       return { ok: true };
     }
 
