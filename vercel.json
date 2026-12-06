@@ -9,6 +9,12 @@
       ]
     },
     {
+      "source": "/assets/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+      ]
+    },
+    {
       "source": "/(index\\.html|login\\.html|officer\\.html|dashboard\\.html|today\\.html|customers\\.html|route\\.html|plan\\.html|ledger\\.html|settings\\.html|admin\\.html|)",
       "headers": [
         { "key": "Cache-Control", "value": "no-cache, must-revalidate" }

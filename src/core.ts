@@ -537,11 +537,15 @@ export function initTheme() {
     document.documentElement.setAttribute('data-theme', 'light');
   }
   if (typeof document !== 'undefined' && !document.getElementById('cm-font-loader')) {
-    const link = document.createElement('link');
-    link.id = 'cm-font-loader';
-    link.rel = 'stylesheet';
-    link.href = 'https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap';
-    document.head.appendChild(link);
+    // Defer external font sheet past initial interactive paint so slow networks never stall UI
+    setTimeout(() => {
+      if (document.getElementById('cm-font-loader')) return;
+      const link = document.createElement('link');
+      link.id = 'cm-font-loader';
+      link.rel = 'stylesheet';
+      link.href = 'https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap';
+      document.head.appendChild(link);
+    }, 0);
   }
 }
 
@@ -1079,24 +1083,34 @@ export const cloudSync = {
     if (!client) return 0;
     const q = cloudSync.getQueue();
     if (!q.length) return 0;
+    // Do not block page load on unauthenticated RLS-protected writes
+    try {
+      const sessRes = await withTimeout(client.auth.getSession(), 800);
+      if (!sessRes?.data?.session) return 0;
+    } catch {
+      return 0;
+    }
     _flushRunning = true;
     let pushed = 0;
     const remaining: SyncQueueItem[] = [];
     try {
-      for (const item of q) {
-        try {
-          if (item.op === 'upsert' && item.row) {
-            const res = await withTimeout(client.from(item.table).upsert(item.row), 3500);
-            if (!res || res.error) remaining.push(item);
-            else pushed++;
-          } else if (item.op === 'delete') {
-            const res = await withTimeout(client.from(item.table).delete().eq('id', item.id), 3500);
-            if (!res || res.error) remaining.push(item);
-            else pushed++;
+      for (let i = 0; i < q.length; i += 6) {
+        const batch = q.slice(i, i + 6);
+        await Promise.all(batch.map(async (item) => {
+          try {
+            if (item.op === 'upsert' && item.row) {
+              const res = await withTimeout(client.from(item.table).upsert(item.row), 2500);
+              if (!res || res.error) remaining.push(item);
+              else pushed++;
+            } else if (item.op === 'delete') {
+              const res = await withTimeout(client.from(item.table).delete().eq('id', item.id), 2500);
+              if (!res || res.error) remaining.push(item);
+              else pushed++;
+            }
+          } catch {
+            remaining.push(item);
           }
-        } catch {
-          remaining.push(item);
-        }
+        }));
       }
       // Preserve any newly queued entries written while flushing
       const latestMap = new Map(remaining.map(r => [r.key, r]));

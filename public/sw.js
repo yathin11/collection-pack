@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cm-shell-v10';
+const CACHE_NAME = 'cm-shell-v11';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -17,29 +17,56 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+async function fetchWithTimeout(req, ms) {
+  const ctrl = new AbortController();
+  const id = setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetch(req, { signal: ctrl.signal });
+  } finally {
+    clearTimeout(id);
+  }
+}
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Always network-first for HTML & JS/CSS so updates and live sync work immediately
+  // Immutable hashed /assets/* -> Cache-First for instant page loads across routes
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(
+      caches.match(req).then((cached) => {
+        if (cached) return cached;
+        return fetch(req).then((res) => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
+          }
+          return res;
+        });
+      })
+    );
+    return;
+  }
+
+  // HTML navigations -> Fast network (2s timeout) with cached shell fallback + background refresh
   if (req.mode === 'navigate' || url.pathname.endsWith('.html')) {
     event.respondWith(
-      fetch(req).catch(() => caches.match(req))
+      fetchWithTimeout(req, 2000)
+        .then((res) => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
+          }
+          return res;
+        })
+        .catch(() => caches.match(req).then((c) => c || fetch(req)))
     );
     return;
   }
 
   event.respondWith(
-    fetch(req)
-      .then((res) => {
-        if (res && res.ok && url.pathname.startsWith('/assets/')) {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
-        }
-        return res;
-      })
-      .catch(() => caches.match(req))
+    caches.match(req).then((cached) => cached || fetch(req))
   );
 });

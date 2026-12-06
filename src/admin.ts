@@ -29,6 +29,16 @@ let cloudHealthState: { checked: boolean; configured: boolean; reachable: boolea
   url: getStoredCloudConfig().url,
 };
 
+const buildStatusBanner = () => {
+  if (!cloudHealthState.checked) return '';
+  if (!cloudHealthState.configured) {
+    return `<div style="margin-bottom:14px; padding:9px 12px; border-radius:var(--radius-sm); background:var(--primary-light); border:1px solid var(--primary-border); color:var(--primary-text); font-size:12px;">Local PBKDF2 Admin Mode · Connect Supabase below for multi-device cloud sync.</div>`;
+  }
+  return cloudHealthState.reachable
+    ? `<div style="margin-bottom:14px; padding:9px 12px; border-radius:var(--radius-sm); background:var(--success-light); border:1px solid var(--success-border); color:var(--success-text); font-size:12px;">✓ Live Cloud Auth Connected (${esc(cloudHealthState.url)})</div>`
+    : `<div style="margin-bottom:14px; padding:10px 12px; border-radius:var(--radius-sm); background:var(--warning-light); border:1px solid var(--warning-border); color:var(--warning-text); font-size:12px;"><b>Cloud Host Unreachable:</b> ${esc(cloudHealthState.url)} (${esc(cloudHealthState.reason || 'DNS/Network failure')}). Using Local PBKDF2 Admin Vault mode until a live Supabase URL is connected.</div>`;
+};
+
 const renderAdminPortal = () => {
   const app = document.getElementById('app');
   if (!app) return;
@@ -40,13 +50,7 @@ const renderAdminPortal = () => {
 
   // 1. Strictly Private Platform Administration Gate (Server JWT or Local PBKDF2 Vault — zero hardcoded secrets)
   if (!isSuperAdmin) {
-    const statusBanner = cloudHealthState.checked
-      ? (cloudHealthState.configured
-        ? (cloudHealthState.reachable
-          ? `<div style="margin-bottom:14px; padding:9px 12px; border-radius:var(--radius-sm); background:var(--success-light); border:1px solid var(--success-border); color:var(--success-text); font-size:12px;">✓ Live Cloud Auth Connected (${esc(cloudHealthState.url)})</div>`
-          : `<div style="margin-bottom:14px; padding:10px 12px; border-radius:var(--radius-sm); background:var(--warning-light); border:1px solid var(--warning-border); color:var(--warning-text); font-size:12px;"><b>Cloud Host Unreachable:</b> ${esc(cloudHealthState.url)} (${esc(cloudHealthState.reason || 'DNS/Network failure')}). Using Local PBKDF2 Admin Vault mode until a live Supabase URL is connected.</div>`)
-        : `<div style="margin-bottom:14px; padding:9px 12px; border-radius:var(--radius-sm); background:var(--primary-light); border:1px solid var(--primary-border); color:var(--primary-text); font-size:12px;">Local PBKDF2 Admin Mode · Connect Supabase below for multi-device cloud sync.</div>`)
-      : '';
+    const statusBanner = buildStatusBanner();
 
     app.innerHTML = `
       <div style="max-width: 440px; margin: 40px auto 0; padding: 0 4px;">
@@ -55,15 +59,15 @@ const renderAdminPortal = () => {
             <div style="width: 48px; height: 48px; border-radius: 14px; background: var(--primary); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 22px; margin: 0 auto 12px;">
               🛡️
             </div>
-            <h2 class="saas-auth-title">${needsLocalSetup ? 'Initialize Platform Admin' : 'Platform Administration'}</h2>
-            <p class="saas-auth-subtitle">
+            <h2 class="saas-auth-title" id="adm-gate-title">${needsLocalSetup ? 'Initialize Platform Admin' : 'Platform Administration'}</h2>
+            <p class="saas-auth-subtitle" id="adm-gate-sub">
               ${needsLocalSetup
                 ? 'First-run security setup: create your local Administrator credentials (salted PBKDF2) or connect a live Supabase project below.'
                 : 'Authorized console for tenant rental licensing, provisioning, and security oversight.'}
             </p>
           </div>
 
-          ${statusBanner}
+          <div id="adm-cloud-status">${statusBanner}</div>
 
           <form id="admin-login-form" onsubmit="return false;">
             <div class="form-field">
@@ -72,7 +76,7 @@ const renderAdminPortal = () => {
             </div>
 
             <div class="form-field">
-              <label for="adm-pass">${needsLocalSetup ? 'Create Master Password (min 8 chars)' : 'Master Password'}</label>
+              <label for="adm-pass" id="adm-pass-label">${needsLocalSetup ? 'Create Master Password (min 8 chars)' : 'Master Password'}</label>
               <input id="adm-pass" type="password" placeholder="••••••••" required autocomplete="${needsLocalSetup ? 'new-password' : 'current-password'}">
             </div>
 
@@ -123,7 +127,9 @@ const renderAdminPortal = () => {
         return;
       }
 
-      if (needsLocalSetup) {
+      const isOfflineFallback = !isCloudEnabled() || (cloudHealthState.checked && !cloudHealthState.reachable);
+      const localSetupActive = isOfflineFallback && !localAdminVault.get();
+      if (localSetupActive) {
         if (pass.length < 8) {
           toast('Administrator password must be at least 8 characters.', 'error');
           return;
@@ -731,8 +737,28 @@ const renderAdminPortal = () => {
   renderAdminPortal();
   const h = await cloudSync.checkHealth();
   cloudHealthState = { checked: true, ...h };
-  if (h.reachable) {
-    await cloudSync.pullDirectory();
+
+  const admSess = adminSession.getAdminSession();
+  if (admSess && admSess.role === 'admin') {
+    if (h.reachable) {
+      await cloudSync.pullDirectory();
+    }
+    renderAdminPortal();
+    return;
   }
-  renderAdminPortal();
+
+  // Update gate banner in place so user focus & typed inputs are never reset
+  const statusEl = document.getElementById('adm-cloud-status');
+  if (statusEl) statusEl.innerHTML = buildStatusBanner();
+  const isLocalSetup = (!isCloudEnabled() || !h.reachable) && !localAdminVault.get();
+  if (isLocalSetup) {
+    const titleEl = document.getElementById('adm-gate-title');
+    const subEl = document.getElementById('adm-gate-sub');
+    const lblEl = document.getElementById('adm-pass-label');
+    const btnEl = document.getElementById('btn-admin-login');
+    if (titleEl) titleEl.textContent = 'Initialize Platform Admin';
+    if (subEl) subEl.textContent = 'First-run security setup: create your local Administrator credentials (salted PBKDF2) or connect a live Supabase project below.';
+    if (lblEl) lblEl.textContent = 'Create Master Password (min 8 chars)';
+    if (btnEl) btnEl.textContent = 'Create Admin & Enter Console';
+  }
 })();
