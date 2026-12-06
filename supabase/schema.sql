@@ -363,7 +363,7 @@ create policy "ws_select" on cm_workspaces for select to authenticated using (
   id = my_org() or owner_id = (select auth.uid())::text or is_admin()
 );
 create policy "ws_insert" on cm_workspaces for insert to authenticated with check (
-  (select auth.uid()) is not null and owner_id = (select auth.uid())::text
+  (select auth.uid()) is not null and (owner_id = (select auth.uid())::text or is_admin())
 );
 create policy "ws_update" on cm_workspaces for update to authenticated using (
   is_ws_owner(id) or is_admin()

@@ -452,6 +452,9 @@ export const getStoredCloudConfig = () => {
   };
 };
 
+const isAdminRoute = (): boolean =>
+  typeof location !== 'undefined' && /(?:^|\/)admin(?:\.html)?\/?$/i.test(location.pathname);
+
 let _sb: SupabaseClient | null = null;
 export const setStoredCloudConfig = (url: string, key: string) => {
   localStorage.setItem('cm_cloud_url', url.trim());
@@ -463,8 +466,9 @@ export function getSupabase(): SupabaseClient | null {
   const cfg = getStoredCloudConfig();
   if (cfg.url && cfg.key && !cfg.url.includes('YOUR-PROJECT') && cfg.url.startsWith('http')) {
     try {
+      const storageKey = isAdminRoute() ? 'cm-sb-admin-auth' : 'cm-sb-client-auth';
       _sb = createClient(cfg.url, cfg.key, {
-        auth: { persistSession: true, autoRefreshToken: true },
+        auth: { persistSession: true, autoRefreshToken: true, storageKey },
       });
       return _sb;
     } catch (e) {
@@ -669,8 +673,11 @@ export function clearAllBrowserData(reload = true) {
       'cm_theme',
       'cm_cloud_url',
       'cm_cloud_key',
+      'cm-sb-admin-auth',
+      'cm-sb-client-auth',
     ];
     keys.forEach(k => localStorage.removeItem(k));
+    Object.keys(localStorage).filter(k => k.startsWith('sb-')).forEach(k => localStorage.removeItem(k));
     sessionStorage.clear();
   } catch (e) {
     console.error('Clear error:', e);
@@ -728,6 +735,10 @@ export const adminSession = {
 
   endAdminSession() {
     localStorage.removeItem('cm_admin_session');
+    localStorage.removeItem('cm-sb-admin-auth');
+    try {
+      if (isAdminRoute()) void getSupabase()?.auth.signOut({ scope: 'local' });
+    } catch {}
   },
 };
 
@@ -1772,6 +1783,185 @@ export const userManager = {
       localStorage.setItem(LS_KEYS.CURRENT_USER, JSON.stringify(user));
     }
     return true;
+  },
+
+  async approveUserVerified(
+    userId: string,
+    adminId = 'platform_admin'
+  ): Promise<{ ok: boolean; cloudSynced: boolean; error?: string; warning?: string }> {
+    const list = userManager.getUsers();
+    const user = list.find(x => x.id === userId);
+    if (!user) return { ok: false, cloudSynced: false, error: 'User account not found.' };
+
+    const client = getSupabase();
+    if (!client) {
+      userManager.approveUser(userId, adminId);
+      return { ok: true, cloudSynced: false };
+    }
+
+    const authCheck = await withTimeout(client.auth.getUser(), 2500);
+    const adminAuthUser = authCheck?.data?.user;
+    if (!adminAuthUser) {
+      return {
+        ok: false,
+        cloudSynced: false,
+        error: 'Admin Cloud JWT session missing. Sign out and sign back into /admin first.',
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    let wsId: string | null = user.workspace_id || null;
+    let wsObj: Workspace | null = null;
+    let warning: string | undefined;
+
+    if (user.business_name && !wsId && user.role === 'owner') {
+      const existingWs = db.getWorkspaces().find(w => w.owner_id === user.id);
+      if (existingWs) {
+        wsId = existingWs.id;
+        wsObj = existingWs;
+      } else {
+        wsObj = {
+          id: 'ws_' + uid(),
+          name: user.business_name,
+          owner_id: user.id,
+          owner_email: user.email,
+          daily_on: true,
+          weekly_on: true,
+          currency: 'INR',
+          default_pay_mode: 'cash',
+          risk_threshold: 3,
+          default_loan_mode: 'daily',
+          default_int_type: 'pct',
+          default_int_val: 10,
+          default_installments: 50,
+          round_installment: false,
+          auto_lock_app: true,
+          created_at: nowIso,
+          cloud_sync: true,
+        };
+        const wsRes = await withTimeout(
+          client.from('cm_workspaces').upsert({
+            id: wsObj.id,
+            name: wsObj.name,
+            owner_id: wsObj.owner_id,
+            owner_email: wsObj.owner_email,
+            daily_on: wsObj.daily_on,
+            weekly_on: wsObj.weekly_on,
+            currency: wsObj.currency,
+            default_pay_mode: wsObj.default_pay_mode,
+            risk_threshold: wsObj.risk_threshold,
+            default_loan_mode: wsObj.default_loan_mode,
+            default_int_type: wsObj.default_int_type,
+            default_int_val: wsObj.default_int_val,
+            default_installments: wsObj.default_installments,
+            round_installment: wsObj.round_installment,
+            auto_lock_app: wsObj.auto_lock_app,
+            created_at: wsObj.created_at,
+            cloud_sync: true,
+          }),
+          3500
+        );
+        if (!wsRes || wsRes.error) {
+          wsId = null;
+          wsObj = null;
+          warning = 'Account approved! Workspace setup will complete when the client signs in.';
+        } else {
+          wsId = wsObj.id;
+        }
+      }
+    }
+
+    const updRes = await withTimeout(
+      client
+        .from('cm_users')
+        .update({
+          status: 'approved',
+          workspace_id: wsId,
+          approved_by: adminAuthUser.id,
+          approved_at: nowIso,
+          email_verified: true,
+        })
+        .eq('id', userId)
+        .select('*')
+        .single(),
+      4000
+    );
+
+    const savedRow = updRes?.data as UserAccount | undefined;
+    if (!updRes || updRes.error || !savedRow || savedRow.status !== 'approved') {
+      await cloudSync.pullDirectory();
+      return {
+        ok: false,
+        cloudSynced: false,
+        error: updRes?.error?.message || 'Cloud database rejected or reverted approval. Re-sign into /admin and retry.',
+      };
+    }
+
+    // Persist verified state cleanly and purge stale queued updates for this user/workspace
+    const updatedList = userManager.getUsers().map(u => (u.id === userId ? { ...u, ...savedRow } : u));
+    localStorage.setItem(LS_KEYS.USERS_DIRECTORY, JSON.stringify(updatedList));
+    if (wsObj && savedRow.workspace_id === wsObj.id) {
+      const allWs = db.getWorkspaces().filter(w => w.id !== wsObj!.id);
+      allWs.push(wsObj);
+      localStorage.setItem(LS_KEYS.WORKSPACES, JSON.stringify(allWs));
+    }
+    const cleanQ = cloudSync.getQueue().filter(q => q.key !== `cm_users:${userId}` && (!wsObj || q.key !== `cm_workspaces:${wsObj.id}`));
+    cloudSync.setQueue(cleanQ);
+    auditLog.log('approve_user_verified', userId, { email: savedRow.email, workspace_id: savedRow.workspace_id }, savedRow.workspace_id);
+    return { ok: true, cloudSynced: true, warning };
+  },
+
+  async rejectUserVerified(userId: string): Promise<{ ok: boolean; error?: string }> {
+    const client = getSupabase();
+    if (!client) {
+      userManager.rejectUser(userId);
+      return { ok: true };
+    }
+    const authCheck = await withTimeout(client.auth.getUser(), 2500);
+    if (!authCheck?.data?.user) {
+      return { ok: false, error: 'Admin Cloud JWT session missing. Re-sign into /admin first.' };
+    }
+    const updRes = await withTimeout(
+      client.from('cm_users').update({ status: 'rejected' }).eq('id', userId).select('*').single(),
+      4000
+    );
+    const savedRow = updRes?.data as UserAccount | undefined;
+    if (!updRes || updRes.error || !savedRow || savedRow.status !== 'rejected') {
+      await cloudSync.pullDirectory();
+      return { ok: false, error: updRes?.error?.message || 'Cloud database did not persist suspension.' };
+    }
+    const updatedList = userManager.getUsers().map(u => (u.id === userId ? { ...u, ...savedRow } : u));
+    localStorage.setItem(LS_KEYS.USERS_DIRECTORY, JSON.stringify(updatedList));
+    cloudSync.setQueue(cloudSync.getQueue().filter(q => q.key !== `cm_users:${userId}`));
+    auditLog.log('reject_user_verified', userId, { email: savedRow.email });
+    return { ok: true };
+  },
+
+  async deleteUserVerified(userId: string): Promise<{ ok: boolean; error?: string }> {
+    const target = userManager.getUsers().find(x => x.id === userId);
+    const client = getSupabase();
+    if (!client) {
+      userManager.deleteUser(userId);
+      return { ok: true };
+    }
+    const authCheck = await withTimeout(client.auth.getUser(), 2500);
+    if (!authCheck?.data?.user) {
+      return { ok: false, error: 'Admin Cloud JWT session missing. Re-sign into /admin first.' };
+    }
+    const delUserRes = await withTimeout(client.from('cm_users').delete().eq('id', userId), 4000);
+    if (!delUserRes || delUserRes.error) {
+      return { ok: false, error: delUserRes?.error?.message || 'Could not delete user from cloud database.' };
+    }
+    if (target?.workspace_id) {
+      await withTimeout(client.from('cm_workspaces').delete().eq('id', target.workspace_id), 3000);
+    }
+    const nextUsers = userManager.getUsers().filter(x => x.id !== userId);
+    localStorage.setItem(LS_KEYS.USERS_DIRECTORY, JSON.stringify(nextUsers));
+    const nextWs = db.getWorkspaces().filter(w => w.owner_id !== userId && w.id !== target?.workspace_id);
+    localStorage.setItem(LS_KEYS.WORKSPACES, JSON.stringify(nextWs));
+    cloudSync.setQueue(cloudSync.getQueue().filter(q => q.id !== userId && q.id !== target?.workspace_id));
+    auditLog.log('delete_user_verified', userId, { email: target?.email });
+    return { ok: true };
   },
 
   rejectUser(userId: string): boolean {

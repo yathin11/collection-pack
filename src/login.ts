@@ -6,6 +6,8 @@ import {
   pwaManager,
   cloudSync,
   isCloudEnabled,
+  getSupabase,
+  UserAccount,
   initTheme,
   toggleTheme,
   toast,
@@ -228,7 +230,10 @@ export const renderAuthPage = () => {
           </div>
 
           <div style="display: flex; flex-direction: column; gap: 10px; margin-top: 20px;">
-            <a class="btn btn-primary btn-block" href="index.html" style="padding: 13px; font-size: 14px; text-decoration: none;">
+            <button class="btn btn-primary btn-block" id="btn-check-pending-status" type="button" style="padding: 13px; font-size: 14px;">
+              Check Activation Status
+            </button>
+            <a class="btn btn-secondary btn-block" href="index.html" style="padding: 12px; font-size: 14px; text-decoration: none;">
               ← Back to Client Sign In
             </a>
           </div>
@@ -239,6 +244,33 @@ export const renderAuthPage = () => {
     `;
 
     bindHeaderActions();
+    const checkPendingApproval = async (manual = false) => {
+      const sbClient = getSupabase();
+      if (!sbClient) {
+        if (manual) toast('Please sign in once approved.', 'info');
+        return;
+      }
+      const { data: uData } = await sbClient.auth.getUser().catch(() => ({ data: { user: null } }));
+      if (!uData?.user) {
+        if (manual) toast('Please sign in with your email and password to check activation.', 'info');
+        return;
+      }
+      const { data: prof } = await sbClient.from('cm_users').select('*').eq('id', uData.user.id).single();
+      if (prof && prof.status === 'approved') {
+        userManager.saveUser(prof as UserAccount);
+        authSession.startSession(prof as UserAccount);
+        await cloudSync.pullDirectory();
+        if (prof.workspace_id) await cloudSync.pullWorkspaceData(prof.workspace_id);
+        toast('License active! Opening your workspace...', 'success');
+        location.href = prof.workspace_id && db.getWorkspaces().some(w => w.id === prof.workspace_id) ? 'dashboard.html' : 'index.html?setup=1';
+        return;
+      }
+      if (manual) toast('Still pending verification — please wait for admin approval.', 'info');
+    };
+    document.getElementById('btn-check-pending-status')?.addEventListener('click', () => {
+      void checkPendingApproval(true);
+    });
+    void checkPendingApproval(false);
     return;
   }
 

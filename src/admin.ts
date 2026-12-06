@@ -9,6 +9,7 @@ import {
   getStoredCloudConfig,
   setStoredCloudConfig,
   isCloudEnabled,
+  getSupabase,
   db,
   toast,
   esc,
@@ -651,36 +652,51 @@ const renderAdminPortal = () => {
 
   // Approve / Reactivate
   document.querySelectorAll('[data-approve], [data-reactivate]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const el = btn as HTMLElement;
+    btn.addEventListener('click', async () => {
+      const el = btn as HTMLButtonElement;
       const id = el.dataset.approve || el.dataset.reactivate;
       if (!id) return;
-      userManager.approveUser(id, admSess?.userId);
-      toast('License activated! Client workspace provisioned with clean slate.', 'success');
+      el.disabled = true;
+      const prevText = el.textContent;
+      el.textContent = 'Saving...';
+      const res = await userManager.approveUserVerified(id, admSess?.userId);
+      el.disabled = false;
+      el.textContent = prevText;
+      if (!res.ok) {
+        toast(res.error || 'Could not approve client in cloud database.', 'error');
+        renderAdminPortal();
+        return;
+      }
+      toast(
+        res.warning || 'License activated & saved to cloud database!',
+        res.warning ? 'info' : 'success'
+      );
       renderAdminPortal();
     });
   });
 
   // Suspend / Reject
   document.querySelectorAll('[data-suspend], [data-reject]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const el = btn as HTMLElement;
+    btn.addEventListener('click', async () => {
+      const el = btn as HTMLButtonElement;
       const id = el.dataset.suspend || el.dataset.reject;
       if (!id) return;
-      userManager.rejectUser(id);
-      toast('Client license suspended / rejected.', 'info');
+      el.disabled = true;
+      const res = await userManager.rejectUserVerified(id);
+      el.disabled = false;
+      toast(res.ok ? 'Client license suspended in cloud.' : (res.error || 'Failed to suspend client.'), res.ok ? 'info' : 'error');
       renderAdminPortal();
     });
   });
 
   // Delete user + workspace cascade
   document.querySelectorAll('[data-delete-user]').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       const id = (btn as HTMLElement).dataset.deleteUser!;
       if (confirm('Permanently delete this client account and all associated workspace records?')) {
-        userManager.deleteUser(id);
-        if (inspectedWs && inspectedWs.owner_id === id) inspectedWsId = null;
-        toast('Client and workspace deleted', 'info');
+        const res = await userManager.deleteUserVerified(id);
+        if (res.ok && inspectedWs && inspectedWs.owner_id === id) inspectedWsId = null;
+        toast(res.ok ? 'Client and workspace deleted from cloud' : (res.error || 'Failed to delete user.'), res.ok ? 'info' : 'error');
         renderAdminPortal();
       }
     });
@@ -740,6 +756,18 @@ const renderAdminPortal = () => {
 
   const admSess = adminSession.getAdminSession();
   if (admSess && admSess.role === 'admin') {
+    const sbClient = getSupabase();
+    if (sbClient && admSess.userId !== 'user_local_admin') {
+      const authUserRes = await sbClient.auth.getUser().catch(() => null);
+      if (!authUserRes?.data?.user || authUserRes.data.user.id !== admSess.userId) {
+        adminSession.endAdminSession();
+        renderAdminPortal();
+        const statusEl = document.getElementById('adm-cloud-status');
+        if (statusEl) statusEl.innerHTML = buildStatusBanner();
+        toast('Sign in once to activate your isolated Admin Cloud session.', 'info');
+        return;
+      }
+    }
     if (h.reachable) {
       await cloudSync.pullDirectory();
     }
