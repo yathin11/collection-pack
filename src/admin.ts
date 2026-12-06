@@ -76,7 +76,7 @@ const renderAdminPortal = () => {
             </div>
 
             <div class="form-field">
-              <label for="adm-pass" id="adm-pass-label">${needsLocalSetup ? 'Create Master Password (min 8 chars)' : 'Master Password'}</label>
+              <label for="adm-pass" id="adm-pass-label">${needsLocalSetup ? 'Create Master Password (min 6 chars)' : 'Master Password'}</label>
               <input id="adm-pass" type="password" placeholder="••••••••" required autocomplete="${needsLocalSetup ? 'new-password' : 'current-password'}">
             </div>
 
@@ -130,8 +130,8 @@ const renderAdminPortal = () => {
       const isOfflineFallback = !isCloudEnabled() || (cloudHealthState.checked && !cloudHealthState.reachable);
       const localSetupActive = isOfflineFallback && !localAdminVault.get();
       if (localSetupActive) {
-        if (pass.length < 8) {
-          toast('Administrator password must be at least 8 characters.', 'error');
+        if (pass.length < 6) {
+          toast('Administrator password must be at least 6 characters.', 'error');
           return;
         }
         await localAdminVault.setup(email, pass);
@@ -758,7 +758,7 @@ const renderAdminPortal = () => {
     const btnEl = document.getElementById('btn-admin-login');
     if (titleEl) titleEl.textContent = 'Initialize Platform Admin';
     if (subEl) subEl.textContent = 'First-run security setup: create your local Administrator credentials (salted PBKDF2) or connect a live Supabase project below.';
-    if (lblEl) lblEl.textContent = 'Create Master Password (min 8 chars)';
+    if (lblEl) lblEl.textContent = 'Create Master Password (min 6 chars)';
     if (btnEl) btnEl.textContent = 'Create Admin & Enter Console';
   }
 })();

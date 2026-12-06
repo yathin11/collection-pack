@@ -108,8 +108,8 @@ function renderOfficerPortal() {
               <input id="inv-email" type="email" placeholder="officer@company.com" required autocomplete="email">
             </div>
             <div class="form-field">
-              <label for="inv-pass">Create Private Password (min 8 chars) *</label>
-              <input id="inv-pass" type="password" placeholder="Minimum 8 characters" required autocomplete="new-password">
+              <label for="inv-pass">Create Private Password (min 6 chars) *</label>
+              <input id="inv-pass" type="password" placeholder="Minimum 6 characters" required autocomplete="new-password">
             </div>
             <button class="btn btn-primary btn-block" id="btn-claim-invite" type="button" style="font-size: 14.5px; padding: 12px;">
               Activate Officer ID & Start Shift

@@ -275,8 +275,8 @@ const csv = (r: any[]) => {
                 <input id="st-email" type="email" placeholder="agent@business.com">
               </div>
               <div class="form-field">
-                <label for="st-pass">Initial Password (min 8 chars) *</label>
-                <input id="st-pass" type="password" placeholder="Min 8 characters">
+                <label for="st-pass">Initial Password (min 6 chars) *</label>
+                <input id="st-pass" type="password" placeholder="Min 6 characters">
               </div>
             </div>
             <div class="form-field">

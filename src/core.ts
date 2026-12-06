@@ -1561,8 +1561,8 @@ export const inviteManager = {
   ): Promise<{ success: boolean; user?: UserAccount; error?: string }> {
     const cleanEmail = email.trim().toLowerCase();
     const cleanPass = passcode.trim();
-    if (!cleanEmail || password.length < 8 || !cleanPass) {
-      return { success: false, error: 'Valid email, password (min 8 chars), and invite code are required.' };
+    if (!cleanEmail || password.length < 6 || !cleanPass) {
+      return { success: false, error: 'Valid email, password (min 6 chars), and invite code are required.' };
     }
 
     const client = getSupabase();
@@ -1706,8 +1706,8 @@ export const userManager = {
     customStaffCode?: string
   ): Promise<{ success: boolean; user?: UserAccount; error?: string }> {
     const cleanEmail = email.trim().toLowerCase();
-    if (!name.trim() || !cleanEmail || password.length < 8) {
-      return { success: false, error: 'Name, valid email, and password (min 8 chars) are required.' };
+    if (!name.trim() || !cleanEmail || password.length < 6) {
+      return { success: false, error: 'Name, valid email, and password (min 6 chars) are required.' };
     }
     const existing = userManager.getUsers().find(x => x.email.toLowerCase() === cleanEmail);
     if (existing) {

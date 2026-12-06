@@ -614,8 +614,8 @@ export const renderAuthPage = () => {
     const email = (document.getElementById('su-email') as HTMLInputElement).value.trim().toLowerCase();
     const pass = (document.getElementById('su-pass') as HTMLInputElement).value;
 
-    if (!name || !biz || !phone || !email || pass.length < 8) {
-      toast('Please fill all fields: Name, Business Name, Phone, Email, and strong Password (min 8 chars)', 'error');
+    if (!name || !biz || !phone || !email || pass.length < 6) {
+      toast('Please fill all fields: Name, Business Name, Phone, Email, and Password (min 6 chars)', 'error');
       return;
     }
 
