@@ -319,7 +319,12 @@ begin
 end;
 $$;
 
--- 9. Strict Row-Level Security Policies (Zero Anonymous Access)
+-- 9. Strict Row-Level Security Policies & Table Grants (Zero Anonymous Access)
+grant usage on schema public to authenticated;
+revoke all on cm_users, cm_workspaces, cm_invites, cm_customers, cm_loans, cm_payments, cm_plan_days, cm_shifts, audit_logs from public, anon;
+grant select, insert, update, delete on cm_users, cm_workspaces, cm_invites, cm_customers, cm_loans, cm_payments, cm_plan_days, cm_shifts to authenticated;
+grant select, insert on audit_logs to authenticated;
+
 alter table cm_users enable row level security;
 alter table cm_workspaces enable row level security;
 alter table cm_invites enable row level security;
