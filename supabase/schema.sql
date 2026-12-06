@@ -329,71 +329,75 @@ alter table audit_logs enable row level security;
 
 -- Drop any legacy permissive policies if re-running script
 do $$ declare r record; begin
-  for r in select policyname, tablename from pg_policies where schemaname = 'public' and tablename like 'cm_%' or tablename = 'audit_logs' loop
+  for r in select policyname, tablename from pg_policies where schemaname = 'public' and (tablename like 'cm_%' or tablename = 'audit_logs') loop
     execute format('drop policy if exists %I on %I', r.policyname, r.tablename);
   end loop;
 end $$;
 
 -- cm_users policies
-create policy "users_select" on cm_users for select using (
-  id = auth.uid()::text or is_admin() or is_ws_owner(workspace_id)
+create policy "users_select" on cm_users for select to authenticated using (
+  id = (select auth.uid())::text or is_admin() or is_ws_owner(workspace_id)
 );
-create policy "users_insert" on cm_users for insert with check (
-  id = auth.uid()::text or is_admin()
+create policy "users_insert" on cm_users for insert to authenticated with check (
+  id = (select auth.uid())::text or is_admin()
 );
-create policy "users_update" on cm_users for update using (
-  id = auth.uid()::text or is_admin() or (role = 'collector' and is_ws_owner(workspace_id))
+create policy "users_update" on cm_users for update to authenticated using (
+  id = (select auth.uid())::text or is_admin() or (role = 'collector' and is_ws_owner(workspace_id))
+) with check (
+  id = (select auth.uid())::text or is_admin() or (role = 'collector' and is_ws_owner(workspace_id))
 );
-create policy "users_delete" on cm_users for delete using (
+create policy "users_delete" on cm_users for delete to authenticated using (
   is_admin() or (role = 'collector' and is_ws_owner(workspace_id))
 );
 
 -- cm_workspaces policies
-create policy "ws_select" on cm_workspaces for select using (
-  id = my_org() or owner_id = auth.uid()::text or is_admin()
+create policy "ws_select" on cm_workspaces for select to authenticated using (
+  id = my_org() or owner_id = (select auth.uid())::text or is_admin()
 );
-create policy "ws_insert" on cm_workspaces for insert with check (
-  auth.uid() is not null and owner_id = auth.uid()::text
+create policy "ws_insert" on cm_workspaces for insert to authenticated with check (
+  (select auth.uid()) is not null and owner_id = (select auth.uid())::text
 );
-create policy "ws_update" on cm_workspaces for update using (
+create policy "ws_update" on cm_workspaces for update to authenticated using (
+  is_ws_owner(id) or is_admin()
+) with check (
   is_ws_owner(id) or is_admin()
 );
-create policy "ws_delete" on cm_workspaces for delete using (is_admin());
+create policy "ws_delete" on cm_workspaces for delete to authenticated using (is_admin());
 
 -- cm_invites policies (strictly Owner of workspace only)
-create policy "invites_owner" on cm_invites for all using (
+create policy "invites_owner" on cm_invites for all to authenticated using (
   is_ws_owner(workspace_id) or is_admin()
 ) with check (
   is_ws_owner(workspace_id) or is_admin()
 );
 
 -- Workspace business tables (Authenticated approved members only; Collectors cannot delete customers/loans)
-create policy "cust_select" on cm_customers for select using (workspace_id = my_org() or is_admin());
-create policy "cust_write" on cm_customers for insert with check (workspace_id = my_org());
-create policy "cust_update" on cm_customers for update using (workspace_id = my_org());
-create policy "cust_delete" on cm_customers for delete using (is_ws_owner(workspace_id) or is_admin());
+create policy "cust_select" on cm_customers for select to authenticated using (workspace_id = my_org() or is_admin());
+create policy "cust_write" on cm_customers for insert to authenticated with check (workspace_id = my_org());
+create policy "cust_update" on cm_customers for update to authenticated using (workspace_id = my_org()) with check (workspace_id = my_org());
+create policy "cust_delete" on cm_customers for delete to authenticated using (is_ws_owner(workspace_id) or is_admin());
 
-create policy "loan_select" on cm_loans for select using (workspace_id = my_org() or is_admin());
-create policy "loan_write" on cm_loans for insert with check (workspace_id = my_org());
-create policy "loan_update" on cm_loans for update using (workspace_id = my_org());
-create policy "loan_delete" on cm_loans for delete using (is_ws_owner(workspace_id) or is_admin());
+create policy "loan_select" on cm_loans for select to authenticated using (workspace_id = my_org() or is_admin());
+create policy "loan_write" on cm_loans for insert to authenticated with check (workspace_id = my_org());
+create policy "loan_update" on cm_loans for update to authenticated using (workspace_id = my_org()) with check (workspace_id = my_org());
+create policy "loan_delete" on cm_loans for delete to authenticated using (is_ws_owner(workspace_id) or is_admin());
 
-create policy "pay_select" on cm_payments for select using (workspace_id = my_org() or is_admin());
-create policy "pay_write" on cm_payments for insert with check (workspace_id = my_org());
-create policy "pay_update" on cm_payments for update using (workspace_id = my_org());
-create policy "pay_delete" on cm_payments for delete using (workspace_id = my_org());
+create policy "pay_select" on cm_payments for select to authenticated using (workspace_id = my_org() or is_admin());
+create policy "pay_write" on cm_payments for insert to authenticated with check (workspace_id = my_org());
+create policy "pay_update" on cm_payments for update to authenticated using (workspace_id = my_org()) with check (workspace_id = my_org());
+create policy "pay_delete" on cm_payments for delete to authenticated using (workspace_id = my_org());
 
-create policy "plan_all" on cm_plan_days for all using (workspace_id = my_org() or is_admin()) with check (workspace_id = my_org());
+create policy "plan_all" on cm_plan_days for all to authenticated using (workspace_id = my_org() or is_admin()) with check (workspace_id = my_org());
 
-create policy "shift_select" on cm_shifts for select using (workspace_id = my_org() or is_admin());
-create policy "shift_write" on cm_shifts for insert with check (workspace_id = my_org() and officer_id = auth.uid()::text);
-create policy "shift_update" on cm_shifts for update using (workspace_id = my_org() and (officer_id = auth.uid()::text or is_ws_owner(workspace_id)));
+create policy "shift_select" on cm_shifts for select to authenticated using (workspace_id = my_org() or is_admin());
+create policy "shift_write" on cm_shifts for insert to authenticated with check (workspace_id = my_org() and officer_id = (select auth.uid())::text);
+create policy "shift_update" on cm_shifts for update to authenticated using (workspace_id = my_org() and (officer_id = (select auth.uid())::text or is_ws_owner(workspace_id))) with check (workspace_id = my_org() and (officer_id = (select auth.uid())::text or is_ws_owner(workspace_id)));
 
 -- Immutable audit_logs (Insert + Read only; zero Update/Delete policies)
-create policy "audit_insert" on audit_logs for insert with check (
-  auth.uid() is not null and actor_id = auth.uid()::text
+create policy "audit_insert" on audit_logs for insert to authenticated with check (
+  (select auth.uid()) is not null and actor_id = (select auth.uid())::text
 );
-create policy "audit_select" on audit_logs for select using (
+create policy "audit_select" on audit_logs for select to authenticated using (
   is_admin() or is_ws_owner(workspace_id)
 );
 
@@ -421,8 +425,23 @@ $$;
 
 drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
-  after insert on auth.users
+  after insert or update of email_confirmed_at on auth.users
   for each row execute function handle_new_auth_user();
+
+-- Lock down SECURITY DEFINER functions from anonymous REST RPC invocation
+revoke all on function is_admin() from public, anon;
+revoke all on function my_org() from public, anon;
+revoke all on function my_role() from public, anon;
+revoke all on function is_ws_owner(text) from public, anon;
+revoke all on function claim_officer_invite(text, text, text, text) from public, anon;
+revoke all on function guard_cm_users_privilege() from public, anon, authenticated;
+revoke all on function handle_new_auth_user() from public, anon, authenticated;
+
+grant execute on function is_admin() to authenticated;
+grant execute on function my_org() to authenticated;
+grant execute on function my_role() to authenticated;
+grant execute on function is_ws_owner(text) to authenticated;
+grant execute on function claim_officer_invite(text, text, text, text) to authenticated;
 
 -- =============================================================
 -- ADMIN BOOTSTRAP STEP (Run ONCE manually with your admin email):
