@@ -175,6 +175,9 @@ create index if not exists idx_cm_shifts_ws on cm_shifts (workspace_id, shift_da
 create index if not exists idx_audit_ws on audit_logs (workspace_id, created_at desc);
 
 -- 6. Server-Verified Identity Helpers (Security Definer)
+drop function if exists public.my_org() cascade;
+drop function if exists public.create_org(text) cascade;
+
 create or replace function is_admin() returns boolean language sql stable security definer set search_path = public as $$
   select exists (
     select 1 from cm_users
