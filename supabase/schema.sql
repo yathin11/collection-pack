@@ -319,6 +319,92 @@ begin
 end;
 $$;
 
+-- 8b. Owner-Verified Direct Officer Provisioning & Safe Staff-Code Login Lookup
+create or replace function provision_workspace_officer(
+  p_workspace_id text,
+  p_officer_email text,
+  p_staff_code text,
+  p_name text,
+  p_phone text default '',
+  p_permissions jsonb default '{}'::jsonb
+) returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  v_owner_uid text := auth.uid()::text;
+  v_officer_uid uuid;
+  v_biz text;
+  v_clean_email text := lower(trim(coalesce(p_officer_email, '')));
+  v_clean_code text := upper(trim(coalesce(p_staff_code, '')));
+begin
+  if v_owner_uid is null or not is_ws_owner(p_workspace_id) then
+    return jsonb_build_object('ok', false, 'error', 'Only the workspace Owner can provision collection officers.');
+  end if;
+  if v_clean_email = '' or v_clean_code = '' then
+    return jsonb_build_object('ok', false, 'error', 'Officer email and staff code are required.');
+  end if;
+
+  select name into v_biz from cm_workspaces where id = p_workspace_id;
+
+  select id into v_officer_uid from auth.users where lower(email) = v_clean_email limit 1;
+  if v_officer_uid is null then
+    return jsonb_build_object('ok', false, 'error', 'Officer auth account not found yet. Ensure signup succeeded first.');
+  end if;
+  if v_officer_uid::text = v_owner_uid then
+    return jsonb_build_object('ok', false, 'error', 'Officer email cannot match the Business Owner email.');
+  end if;
+
+  perform set_config('app.bypass_user_guard', 'on', true);
+
+  insert into cm_users (
+    id, email, staff_code, name, phone, business_name,
+    role, status, workspace_id, permissions, approved_by, approved_at, email_verified
+  )
+  values (
+    v_officer_uid::text,
+    v_clean_email,
+    v_clean_code,
+    coalesce(nullif(trim(p_name), ''), split_part(v_clean_email, '@', 1)),
+    coalesce(p_phone, ''),
+    coalesce(v_biz, 'Collection Business'),
+    'collector',
+    'approved',
+    p_workspace_id,
+    coalesce(p_permissions, '{"can_collect":true,"can_add_customer":true,"can_view_ledger":true,"can_delete":false}'::jsonb),
+    v_owner_uid,
+    to_char(now(), 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+    true
+  )
+  on conflict (id) do update set
+    staff_code = excluded.staff_code,
+    name = excluded.name,
+    phone = excluded.phone,
+    business_name = excluded.business_name,
+    role = 'collector',
+    status = 'approved',
+    workspace_id = excluded.workspace_id,
+    permissions = excluded.permissions,
+    approved_by = excluded.approved_by,
+    approved_at = excluded.approved_at,
+    email_verified = true;
+
+  perform set_config('app.bypass_user_guard', 'off', true);
+
+  return jsonb_build_object('ok', true, 'id', v_officer_uid::text, 'staff_code', v_clean_code, 'email', v_clean_email);
+end;
+$$;
+
+create or replace function resolve_officer_login_email(
+  p_staff_code text,
+  p_workspace_id text default null
+) returns text language sql stable security definer set search_path = public as $$
+  select email from cm_users
+  where role = 'collector'
+    and status = 'approved'
+    and upper(coalesce(staff_code, '')) = upper(trim(coalesce(p_staff_code, '')))
+    and (p_workspace_id is null or p_workspace_id = '' or workspace_id = p_workspace_id)
+  order by updated_at desc
+  limit 1;
+$$;
+
 -- 9. Strict Row-Level Security Policies & Table Grants (Zero Anonymous Access)
 grant usage on schema public to authenticated;
 revoke all on cm_users, cm_workspaces, cm_invites, cm_customers, cm_loans, cm_payments, cm_plan_days, cm_shifts, audit_logs from public, anon;
@@ -442,6 +528,8 @@ revoke all on function my_org() from public, anon;
 revoke all on function my_role() from public, anon;
 revoke all on function is_ws_owner(text) from public, anon;
 revoke all on function claim_officer_invite(text, text, text, text) from public, anon;
+revoke all on function provision_workspace_officer(text, text, text, text, text, jsonb) from public, anon;
+revoke all on function resolve_officer_login_email(text, text) from public;
 revoke all on function guard_cm_users_privilege() from public, anon, authenticated;
 revoke all on function handle_new_auth_user() from public, anon, authenticated;
 
@@ -450,6 +538,8 @@ grant execute on function my_org() to authenticated;
 grant execute on function my_role() to authenticated;
 grant execute on function is_ws_owner(text) to authenticated;
 grant execute on function claim_officer_invite(text, text, text, text) to authenticated;
+grant execute on function provision_workspace_officer(text, text, text, text, text, jsonb) to authenticated;
+grant execute on function resolve_officer_login_email(text, text) to anon, authenticated;
 
 -- =============================================================
 -- ADMIN BOOTSTRAP STEP (Run ONCE manually with your admin email):

@@ -1603,6 +1603,17 @@ export const inviteManager = {
       const profRes = await client.from('cm_users').select('*').eq('id', uidAuth).single();
       const user = profRes.data as UserAccount;
       if (user) {
+        if (user.workspace_id) {
+          const wsRes = await withTimeout(client.from('cm_workspaces').select('*').eq('id', user.workspace_id).single(), 3000);
+          if (wsRes?.data) {
+            const wsList = db.getWorkspaces().filter(w => w.id !== wsRes.data.id);
+            wsList.push(wsRes.data as Workspace);
+            localStorage.setItem(LS_KEYS.WORKSPACES, JSON.stringify(wsList));
+          }
+        }
+        const dir = userManager.getUsers().filter(u => u.id !== user.id && u.email.toLowerCase() !== user.email.toLowerCase());
+        dir.push(user);
+        localStorage.setItem(LS_KEYS.USERS_DIRECTORY, JSON.stringify(dir));
         authSession.startSession(user);
         await cloudSync.pullWorkspaceData(user.workspace_id || '');
         auditLog.log('claim_officer_invite', inviteId, { staff_code: user.staff_code }, user.workspace_id);
@@ -1720,6 +1731,9 @@ export const userManager = {
     if (!name.trim() || !cleanEmail || password.length < 6) {
       return { success: false, error: 'Name, valid email, and password (min 6 chars) are required.' };
     }
+    if (cleanEmail === (ownerUser.email || '').trim().toLowerCase()) {
+      return { success: false, error: 'Officer email must be different from the Business Owner email.' };
+    }
     const existing = userManager.getUsers().find(x => x.email.toLowerCase() === cleanEmail);
     if (existing) {
       return { success: false, error: 'An account with this email already exists.' };
@@ -1730,6 +1744,93 @@ export const userManager = {
     const staffCode = (customStaffCode || `OFF-${autoNum}`).trim().toUpperCase();
     if (wsStaff.some(x => (x.staff_code || '').toUpperCase() === staffCode)) {
       return { success: false, error: `Officer ID ${staffCode} already exists in this workspace.` };
+    }
+
+    const cleanPerms: StaffPermissions = { ...permissions, can_delete: false };
+    const client = getSupabase();
+    if (client) {
+      const cfg = getStoredCloudConfig();
+      const isoClient = createClient(cfg.url, cfg.key, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+
+      // Ensure workspace exists in Supabase so is_ws_owner(ws.id) validates
+      await withTimeout(
+        client.from('cm_workspaces').upsert({
+          id: ws.id,
+          name: ws.name,
+          owner_id: ws.owner_id,
+          owner_email: ws.owner_email,
+          daily_on: ws.daily_on,
+          weekly_on: ws.weekly_on,
+          currency: ws.currency || 'INR',
+          default_pay_mode: ws.default_pay_mode || 'cash',
+          risk_threshold: ws.risk_threshold || 3,
+          default_loan_mode: ws.default_loan_mode || 'daily',
+          default_int_type: ws.default_int_type || 'pct',
+          default_int_val: ws.default_int_val ?? 10,
+          default_installments: ws.default_installments ?? 50,
+          round_installment: !!ws.round_installment,
+          auto_lock_app: ws.auto_lock_app !== false,
+          created_at: ws.created_at,
+          cloud_sync: true,
+        }),
+        3000
+      );
+
+      const { error: signErr } = await isoClient.auth.signUp({
+        email: cleanEmail,
+        password,
+        options: {
+          data: {
+            name: name.trim(),
+            phone: phone.trim(),
+            business_name: ws.name,
+          },
+        },
+      });
+      const signMsg = String(signErr?.message || '').toLowerCase();
+      if (signErr && !signMsg.includes('already')) {
+        return { success: false, error: signErr.message };
+      }
+
+      const { data: rpcRes, error: rpcErr } = await client.rpc('provision_workspace_officer', {
+        p_workspace_id: ws.id,
+        p_officer_email: cleanEmail,
+        p_staff_code: staffCode,
+        p_name: name.trim(),
+        p_phone: phone.trim(),
+        p_permissions: cleanPerms,
+      });
+      if (rpcErr || !rpcRes?.ok) {
+        return {
+          success: false,
+          error: rpcErr?.message || rpcRes?.error || 'Could not provision officer account in cloud database. Run latest supabase/schema.sql.',
+        };
+      }
+
+      const { data: savedRow } = await client.from('cm_users').select('*').eq('id', rpcRes.id).single();
+      const collector: UserAccount = (savedRow as UserAccount) || {
+        id: rpcRes.id,
+        email: cleanEmail,
+        staff_code: staffCode,
+        name: name.trim(),
+        phone: phone.trim(),
+        business_name: ws.name,
+        role: 'collector',
+        status: 'approved',
+        workspace_id: ws.id,
+        permissions: cleanPerms,
+        created_at: new Date().toISOString(),
+        approved_by: ownerUser.id,
+        approved_at: new Date().toISOString(),
+        email_verified: true,
+      };
+      const nextList = userManager.getUsers().filter(u => u.id !== collector.id && u.email.toLowerCase() !== cleanEmail);
+      nextList.push(collector);
+      localStorage.setItem(LS_KEYS.USERS_DIRECTORY, JSON.stringify(nextList));
+      auditLog.log('create_staff_collector', collector.id, { staff_code: staffCode, email: cleanEmail }, ws.id);
+      return { success: true, user: collector };
     }
 
     const passHash = await hashPasswordSalted(password);
@@ -1744,7 +1845,7 @@ export const userManager = {
       role: 'collector',
       status: 'approved',
       workspace_id: ws.id,
-      permissions: { ...permissions, can_delete: false },
+      permissions: cleanPerms,
       created_at: new Date().toISOString(),
       approved_by: ownerUser.id,
       approved_at: new Date().toISOString(),
@@ -2113,7 +2214,11 @@ export const userManager = {
     return userManager.saveUser(user);
   },
 
-  async verifyCredentials(emailOrCode: string, pass: string): Promise<{ success: boolean; error?: string; user?: UserAccount; pending?: boolean; rejected?: boolean }> {
+  async verifyCredentials(
+    emailOrCode: string,
+    pass: string,
+    workspaceHint = ''
+  ): Promise<{ success: boolean; error?: string; user?: UserAccount; pending?: boolean; rejected?: boolean }> {
     const cleanId = emailOrCode.trim().toLowerCase();
     const rlScope = 'login:' + cleanId;
     const rl = rateLimiter.check(rlScope);
@@ -2131,7 +2236,27 @@ export const userManager = {
     const client = getSupabase();
     if (client) {
       const localMatch = findLocal();
-      const loginEmail = cleanId.includes('@') ? cleanId : (localMatch?.email || '');
+      let loginEmail = cleanId.includes('@') ? cleanId : (localMatch?.email || '');
+      if (!loginEmail && cleanId) {
+        try {
+          const rpcRes = await withTimeout(
+            client.rpc('resolve_officer_login_email', {
+              p_staff_code: cleanId.toUpperCase(),
+              p_workspace_id: workspaceHint || null,
+            }),
+            3000
+          );
+          if (typeof rpcRes?.data === 'string' && rpcRes.data.includes('@')) {
+            loginEmail = rpcRes.data.trim().toLowerCase();
+          }
+        } catch {}
+      }
+      if (!loginEmail && !cleanId.includes('@')) {
+        return {
+          success: false,
+          error: 'Officer ID not found. Enter your registered Officer Email or verify the Officer ID with your Business Admin.',
+        };
+      }
       if (loginEmail) {
         let authRes: any = null;
         let authThrew = false;
@@ -2199,10 +2324,20 @@ export const userManager = {
           if (remoteUser.status === 'rejected') {
             return { success: false, error: 'Your workspace access has been suspended. Please contact your Business Admin.', rejected: true, user: remoteUser };
           }
-          userManager.saveUser(remoteUser);
+          const dirList = userManager.getUsers().filter(u => u.id !== remoteUser!.id && u.email.toLowerCase() !== remoteUser!.email.toLowerCase());
+          dirList.push(remoteUser);
+          localStorage.setItem(LS_KEYS.USERS_DIRECTORY, JSON.stringify(dirList));
           authSession.startSession(remoteUser);
+          if (remoteUser.workspace_id) {
+            const wsRes = await withTimeout(client.from('cm_workspaces').select('*').eq('id', remoteUser.workspace_id).single(), 3000);
+            if (wsRes?.data) {
+              const allWs = db.getWorkspaces().filter(w => w.id !== wsRes.data.id);
+              allWs.push(wsRes.data as Workspace);
+              localStorage.setItem(LS_KEYS.WORKSPACES, JSON.stringify(allWs));
+            }
+          }
           await cloudSync.pullDirectory();
-          if (remoteUser.workspace_id) void cloudSync.pullWorkspaceData(remoteUser.workspace_id);
+          if (remoteUser.workspace_id) await cloudSync.pullWorkspaceData(remoteUser.workspace_id);
           auditLog.log('login_success', remoteUser.id, { role: remoteUser.role, method: 'jwt' }, remoteUser.workspace_id);
           return { success: true, user: remoteUser };
         } else if (authRes?.error) {

@@ -19,6 +19,7 @@ pwaManager.init();
 const params = new URLSearchParams(location.search);
 const preOfficerId = (params.get('id') || '').trim();
 const preBiz = (params.get('biz') || '').trim();
+const preWs = (params.get('ws') || '').trim();
 const inviteParam = (params.get('invite') || '').trim();
 const sealedParam = (params.get('sec') || '').trim();
 const syncTokenParam = params.get('sync');
@@ -223,7 +224,7 @@ function renderOfficerPortal() {
       toast('Enter your Officer ID (or email) and password', 'error');
       return;
     }
-    const authRes = await userManager.verifyCredentials(idVal, pass);
+    const authRes = await userManager.verifyCredentials(idVal, pass, preWs);
     if (!authRes.success || !authRes.user) {
       if ((authRes.error || '').includes('No account') && !isCloudEnabled()) {
         toast('Officer profile not found on this phone. Ask your Owner to share your personal Officer Link.', 'error');

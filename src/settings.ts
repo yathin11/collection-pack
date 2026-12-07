@@ -624,7 +624,7 @@ const csv = (r: any[]) => {
       const bizParam = encodeURIComponent(ws.name);
       // Avoid putting workspace customer/loan data into URLs when live Supabase is active
       if (getSupabase()) {
-        return { st, url: `${base}?id=${idParam}&biz=${bizParam}` };
+        return { st, url: `${base}?id=${idParam}&biz=${bizParam}&ws=${encodeURIComponent(ws.id)}` };
       }
       const token = cloudSync.exportSyncBundle(ws.id);
       return { st, url: `${base}?id=${idParam}&biz=${bizParam}&sync=${encodeURIComponent(token)}` };
@@ -657,24 +657,26 @@ const csv = (r: any[]) => {
     });
 
     document.querySelectorAll<HTMLButtonElement>('[data-toggle-staff]').forEach(btn => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         const uid = btn.dataset.toggleStaff;
         const st = userManager.getUsers().find(u => u.id === uid && u.workspace_id === ws.id);
         if (!st) return;
         if (st.status === 'approved') userManager.rejectUser(st.id);
         else userManager.approveUser(st.id, curUser?.id);
+        await cloudSync.flushQueue();
         toast(`Collector ${st.name} updated.`, 'info');
-        setTimeout(() => location.reload(), 300);
+        setTimeout(() => location.reload(), 200);
       });
     });
 
     document.querySelectorAll<HTMLButtonElement>('[data-del-staff]').forEach(btn => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         const uid = btn.dataset.delStaff;
         if (!uid || !confirm('Remove this field collector account permanently?')) return;
         userManager.deleteUser(uid);
+        await cloudSync.flushQueue();
         toast('Collector removed.', 'info');
-        setTimeout(() => location.reload(), 300);
+        setTimeout(() => location.reload(), 200);
       });
     });
 

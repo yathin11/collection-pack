@@ -6,6 +6,8 @@ import {
   dueAmt,
   rowHtml,
   bindPay,
+  db,
+  cloudSync,
   userManager,
   getUserPermissions,
   shiftManager,
@@ -16,8 +18,286 @@ import {
   $,
   Row,
   FieldShift,
+  Payment,
+  UserAccount,
   toast,
 } from './core';
+
+interface CollectorReceiptItem {
+  amount: number;
+  payMode: string;
+  payType: string;
+  timeIso: string;
+  customerName: string;
+  area: string;
+  loanLabel: string;
+}
+
+interface CollectorStopPoint {
+  label: string;
+  at: string;
+  lat?: number;
+  lng?: number;
+  kind: 'start' | 'stop' | 'end';
+}
+
+interface CollectorSummary {
+  id: string;
+  name: string;
+  staffCode: string;
+  phone: string;
+  assignedArea: string;
+  role: string;
+  isSelf: boolean;
+  statusKind: 'live' | 'done' | 'idle';
+  statusLabel: string;
+  totalCollected: number;
+  receiptCount: number;
+  uniqueCustomerCount: number;
+  cashCollected: number;
+  upiCollected: number;
+  bankCollected: number;
+  travelledKm: number;
+  currentLocation: string;
+  currentCoords: { lat: number; lng: number } | null;
+  lastSeenAt: string;
+  startedAt: string;
+  endedAt: string;
+  waypoints: CollectorStopPoint[];
+  receipts: CollectorReceiptItem[];
+}
+
+function formatClock(iso?: string): string {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  if (isNaN(dt.getTime())) return '';
+  return dt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+}
+
+function getInitials(name: string): string {
+  const parts = (name || 'CO').trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return 'CO';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+function buildCollectorSummaries(
+  dayPays: Payment[],
+  todayShifts: FieldShift[],
+  allRows: Row[],
+  curUser: UserAccount | null
+): CollectorSummary[] {
+  const wsId = db.getCurrentWorkspace()?.id || curUser?.workspace_id || '';
+  const staffUsers = wsId ? userManager.getWorkspaceStaff(wsId) : [];
+  const rowByLoan = new Map<string, Row>(allRows.map(r => [r.l.id, r]));
+
+  const seedMap = new Map<string, {
+    id: string;
+    name: string;
+    staffCode: string;
+    phone: string;
+    assignedArea: string;
+    role: string;
+  }>();
+
+  staffUsers.forEach(u => {
+    seedMap.set(u.id, {
+      id: u.id,
+      name: u.name || u.email,
+      staffCode: u.staff_code || '',
+      phone: u.phone || '',
+      assignedArea: u.permissions?.assigned_area || '',
+      role: u.role,
+    });
+  });
+
+  todayShifts.forEach(sh => {
+    if (!seedMap.has(sh.officer_id)) {
+      seedMap.set(sh.officer_id, {
+        id: sh.officer_id,
+        name: sh.officer_name || 'Field Officer',
+        staffCode: sh.officer_code || '',
+        phone: '',
+        assignedArea: '',
+        role: curUser?.id === sh.officer_id ? curUser.role : 'collector',
+      });
+    }
+  });
+
+  dayPays.forEach(p => {
+    const uidKey = p.by_user || `name:${(p.collected_by_name || 'Operator').toLowerCase()}`;
+    if (!seedMap.has(uidKey)) {
+      seedMap.set(uidKey, {
+        id: uidKey,
+        name: p.collected_by_name || 'Operator',
+        staffCode: '',
+        phone: '',
+        assignedArea: '',
+        role: curUser?.id === uidKey ? curUser.role : 'collector',
+      });
+    }
+  });
+
+  if (curUser && !seedMap.has(curUser.id)) {
+    seedMap.set(curUser.id, {
+      id: curUser.id,
+      name: curUser.name || curUser.email,
+      staffCode: curUser.staff_code || '',
+      phone: curUser.phone || '',
+      assignedArea: curUser.permissions?.assigned_area || '',
+      role: curUser.role,
+    });
+  }
+
+  const summaries: CollectorSummary[] = [];
+
+  seedMap.forEach(meta => {
+    const colShifts = todayShifts
+      .filter(s => s.officer_id === meta.id)
+      .sort((a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime());
+
+    const colPays = dayPays.filter(p => {
+      if (p.by_user) return p.by_user === meta.id;
+      return `name:${(p.collected_by_name || 'Operator').toLowerCase()}` === meta.id;
+    });
+
+    const receipts: CollectorReceiptItem[] = colPays
+      .slice()
+      .sort((a, b) => new Date(b.created_at || b.paid_on).getTime() - new Date(a.created_at || a.paid_on).getTime())
+      .map(p => {
+        const matchedRow = rowByLoan.get(p.loan_id);
+        return {
+          amount: Number(p.amount || 0),
+          payMode: p.pay_mode || 'cash',
+          payType: p.pay_type || 'installment',
+          timeIso: p.created_at || '',
+          customerName: matchedRow?.c.name || 'Customer',
+          area: matchedRow?.c.area || matchedRow?.c.village || '',
+          loanLabel: matchedRow?.l.loan_label || 'Loan',
+        };
+      });
+
+    const totalCollected = receipts.reduce((s, r) => s + r.amount, 0);
+    const cashCollected = receipts.filter(r => r.payMode === 'cash').reduce((s, r) => s + r.amount, 0);
+    const upiCollected = receipts.filter(r => r.payMode === 'upi').reduce((s, r) => s + r.amount, 0);
+    const bankCollected = receipts.filter(r => r.payMode === 'bank').reduce((s, r) => s + r.amount, 0);
+    const uniqueCustomerCount = new Set(colPays.map(p => rowByLoan.get(p.loan_id)?.c.id || p.loan_id)).size;
+
+    const activeSh = colShifts.find(s => s.status === 'active');
+    const latestSh = activeSh || colShifts[0];
+    const travelledKm = Math.round(colShifts.reduce((s, sh) => s + Number(sh.travelled_km || 0), 0) * 100) / 100;
+
+    const stops: CollectorStopPoint[] = [];
+    colShifts
+      .slice()
+      .reverse()
+      .forEach(sh => {
+        stops.push({
+          label: `Started · ${sh.start_place || 'Start Point'}`,
+          at: sh.started_at,
+          lat: sh.start_lat,
+          lng: sh.start_lng,
+          kind: 'start',
+        });
+        (sh.waypoints || []).forEach((wp, idx) => {
+          if (idx === 0 && wp.label === sh.start_place) return;
+          stops.push({
+            label: wp.label || 'Field Checkpoint',
+            at: wp.at,
+            lat: wp.lat,
+            lng: wp.lng,
+            kind: 'stop',
+          });
+        });
+        if (sh.status === 'ended') {
+          stops.push({
+            label: `Ended · ${sh.end_place || 'End Point'}`,
+            at: sh.ended_at || sh.started_at,
+            lat: sh.end_lat,
+            lng: sh.end_lng,
+            kind: 'end',
+          });
+        }
+      });
+
+    let currentLocation = 'Not started yet';
+    let currentCoords: { lat: number; lng: number } | null = null;
+    let lastSeenAt = '';
+
+    if (latestSh) {
+      const wps = latestSh.waypoints || [];
+      const lastWp = wps[wps.length - 1];
+      if (latestSh.status === 'ended') {
+        currentLocation = latestSh.end_place || lastWp?.label || latestSh.start_place || 'Shift Ended';
+        if (latestSh.end_lat != null && latestSh.end_lng != null) {
+          currentCoords = { lat: latestSh.end_lat, lng: latestSh.end_lng };
+        } else if (lastWp) {
+          currentCoords = { lat: lastWp.lat, lng: lastWp.lng };
+        }
+        lastSeenAt = latestSh.ended_at || lastWp?.at || latestSh.started_at;
+      } else if (lastWp) {
+        currentLocation = lastWp.label || `${lastWp.lat}, ${lastWp.lng}`;
+        currentCoords = { lat: lastWp.lat, lng: lastWp.lng };
+        lastSeenAt = lastWp.at;
+      } else {
+        currentLocation = latestSh.start_place || 'On Field';
+        if (latestSh.start_lat != null && latestSh.start_lng != null) {
+          currentCoords = { lat: latestSh.start_lat, lng: latestSh.start_lng };
+        }
+        lastSeenAt = latestSh.started_at;
+      }
+    } else if (receipts.length > 0) {
+      const newestR = receipts[0];
+      currentLocation = newestR.area ? `${newestR.customerName} (${newestR.area})` : newestR.customerName;
+      lastSeenAt = newestR.timeIso;
+    }
+
+    const statusKind: CollectorSummary['statusKind'] = activeSh
+      ? 'live'
+      : colShifts.length > 0 || receipts.length > 0
+        ? 'done'
+        : 'idle';
+    const statusLabel = activeSh
+      ? 'On Field'
+      : colShifts.length > 0
+        ? 'Shift Ended'
+        : receipts.length > 0
+          ? 'Collected'
+          : 'Standby';
+
+    summaries.push({
+      id: meta.id,
+      name: meta.name,
+      staffCode: meta.staffCode,
+      phone: meta.phone,
+      assignedArea: meta.assignedArea,
+      role: meta.role,
+      isSelf: curUser?.id === meta.id,
+      statusKind,
+      statusLabel,
+      totalCollected,
+      receiptCount: receipts.length,
+      uniqueCustomerCount,
+      cashCollected,
+      upiCollected,
+      bankCollected,
+      travelledKm,
+      currentLocation,
+      currentCoords,
+      lastSeenAt,
+      startedAt: latestSh?.started_at || '',
+      endedAt: latestSh?.ended_at || '',
+      waypoints: stops,
+      receipts,
+    });
+  });
+
+  return summaries.sort((a, b) => {
+    if (a.statusKind === 'live' && b.statusKind !== 'live') return -1;
+    if (b.statusKind === 'live' && a.statusKind !== 'live') return 1;
+    return b.totalCollected - a.totalCollected || b.receiptCount - a.receiptCount || a.name.localeCompare(b.name);
+  });
+}
 
 let on = today();
 let rows: Row[] = [];
@@ -67,6 +347,9 @@ async function render() {
   const endedShifts = curUser
     ? shiftManager.getTodayShifts(on).filter(s => s.officer_id === curUser.id && s.status === 'ended')
     : [];
+  const allTodayShifts = shiftManager.getTodayShifts(on);
+  const collectorSummaries = buildCollectorSummaries(dayPays, allTodayShifts, d.rows, curUser);
+  const liveCollectorsCount = collectorSummaries.filter(c => c.statusKind === 'live').length;
   const shiftCardHtml = `
     <div class="card ${activeShift ? 'card-tint-success' : 'card-tint-primary'}" id="shift-tracker-card">
       ${activeShift ? (() => {
@@ -201,6 +484,85 @@ async function render() {
       </div>
     </div>
 
+    <!-- Collectors Collection Overview Cards -->
+    <section class="card" id="collectors-collection-section">
+      <div class="collectors-section-head">
+        <div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <h2 class="card-title">👥 Collectors Collection</h2>
+            <span class="badge ${liveCollectorsCount > 0 ? 'badge-cloud' : 'badge-local'}">
+              ${liveCollectorsCount > 0 ? `${liveCollectorsCount} Live on Field` : `${collectorSummaries.length} Collector${collectorSummaries.length === 1 ? '' : 's'}`}
+            </span>
+          </div>
+          <p style="font-size:12px; color:var(--mu); margin-top:2px;">
+            Tap any collector card to inspect receipts done, current location, route checkpoints & travelled KM.
+          </p>
+        </div>
+        <button class="btn btn-secondary noprint" id="btn-sync-collectors" type="button" style="font-size:12px; padding:7px 12px; min-height:36px;">
+          🔄 Refresh Live
+        </button>
+      </div>
+
+      ${collectorSummaries.length > 0 ? `
+        <div class="collectors-grid">
+          ${collectorSummaries.map((col, idx) => {
+            const seenClock = formatClock(col.lastSeenAt);
+            const modesText = [
+              col.cashCollected > 0 ? `Cash ${money(col.cashCollected)}` : '',
+              col.upiCollected > 0 ? `UPI ${money(col.upiCollected)}` : '',
+              col.bankCollected > 0 ? `Bank ${money(col.bankCollected)}` : '',
+            ].filter(Boolean).join(' · ') || 'No mode split yet';
+            return `
+              <button class="collector-card ${col.statusKind === 'live' ? 'is-live' : ''}" type="button" data-collector-id="${esc(col.id)}" style="animation-delay:${Math.min(idx * 0.04, 0.24)}s;">
+                <div class="collector-card-top">
+                  <div class="collector-ident">
+                    <div class="collector-avatar">${esc(getInitials(col.name))}</div>
+                    <div style="min-width:0;">
+                      <div class="collector-name">${esc(col.name)}${col.isSelf ? ' (You)' : ''}</div>
+                      <div class="collector-meta">
+                        ${col.staffCode ? `<span class="tag tag-plan" style="padding:1px 7px; font-size:10.5px;">${esc(col.staffCode)}</span>` : `<span>${col.role === 'owner' ? 'Admin' : 'Officer'}</span>`}
+                        ${col.assignedArea ? `<span>· ${esc(col.assignedArea)}</span>` : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <span class="collector-status-pill ${col.statusKind === 'live' ? 'live' : (col.statusKind === 'done' ? 'done' : '')}">
+                    ${col.statusKind === 'live' ? '<span class="collector-live-dot"></span>' : ''}
+                    ${esc(col.statusLabel)}
+                  </span>
+                </div>
+
+                <div class="collector-metrics-row">
+                  <div>
+                    <div class="sub-label">Collected on ${esc(on === today() ? 'Today' : on)}</div>
+                    <div class="collector-amount">${money(col.totalCollected)}</div>
+                  </div>
+                  <div class="collector-count-badge">
+                    ${col.receiptCount} Collection${col.receiptCount === 1 ? '' : 's'}
+                  </div>
+                </div>
+
+                <div class="collector-telemetry">
+                  <div class="collector-loc-line" title="${esc(col.currentLocation)}">
+                    📍 <b>${esc(col.currentLocation)}</b>${seenClock ? ` <span style="color:var(--mu);">· ${seenClock}</span>` : ''}
+                  </div>
+                  <div class="collector-km-pill">🛣️ ${col.travelledKm.toFixed(2)} km</div>
+                </div>
+
+                <div class="collector-card-foot">
+                  <span style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(modesText)}</span>
+                  <span style="color:var(--primary); font-weight:700; flex-shrink:0;">View Details ›</span>
+                </div>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      ` : `
+        <div style="text-align:center; padding:18px 12px; color:var(--mu); font-size:13px;">
+          No field collectors added yet. Add officers in <a href="settings.html" style="color:var(--primary); font-weight:700;">Settings → Collection Officers</a>.
+        </div>
+      `}
+    </section>
+
     <!-- Filter & Search Toolbar -->
     <div class="card" style="padding: 12px 16px;">
       <div class="search-box-wrap" style="margin-bottom: 8px;">
@@ -327,6 +689,135 @@ async function render() {
     if (!activeShift) return;
     openEndShiftModal(activeShift, () => render());
   });
+
+  document.getElementById('btn-sync-collectors')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btn-sync-collectors') as HTMLButtonElement | null;
+    if (btn) { btn.disabled = true; btn.textContent = 'Syncing...'; }
+    await cloudSync.syncNow();
+    if (btn) { btn.disabled = false; btn.textContent = '🔄 Refresh Live'; }
+    toast('Live collector activity synced!', 'success');
+    render();
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-collector-id]').forEach(card => {
+    card.addEventListener('click', () => {
+      const id = card.dataset.collectorId;
+      const col = collectorSummaries.find(c => c.id === id);
+      if (col) openCollectorDetailModal(col, on);
+    });
+  });
+}
+
+function openCollectorDetailModal(col: CollectorSummary, dateStr: string) {
+  document.getElementById('cm-collector-detail-modal')?.remove();
+
+  const mapHref = col.currentCoords
+    ? `https://www.google.com/maps?q=${col.currentCoords.lat},${col.currentCoords.lng}`
+    : '';
+  const startClock = formatClock(col.startedAt);
+  const endClock = formatClock(col.endedAt);
+  const seenClock = formatClock(col.lastSeenAt);
+
+  const modal = document.createElement('div');
+  modal.id = 'cm-collector-detail-modal';
+  modal.className = 'cm-modal-overlay';
+  modal.innerHTML = `
+    <div class="cm-modal-card cm-modal-wide" role="dialog" aria-modal="true">
+      <div class="cm-modal-header">
+        <div style="display:flex; align-items:center; gap:11px; min-width:0;">
+          <div class="collector-avatar" style="width:44px; height:44px;">${esc(getInitials(col.name))}</div>
+          <div style="min-width:0;">
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              <h3 style="margin:0;">${esc(col.name)}</h3>
+              ${col.staffCode ? `<span class="tag tag-plan">${esc(col.staffCode)}</span>` : ''}
+              <span class="collector-status-pill ${col.statusKind === 'live' ? 'live' : (col.statusKind === 'done' ? 'done' : '')}">
+                ${col.statusKind === 'live' ? '<span class="collector-live-dot"></span>' : ''}
+                ${esc(col.statusLabel)}
+              </span>
+            </div>
+            <div style="font-size:12px; color:var(--mu); margin-top:3px;">
+              ${dateStr}${col.assignedArea ? ` · Area: ${esc(col.assignedArea)}` : ''}${startClock ? ` · Shift ${startClock}${endClock ? `–${endClock}` : ' onwards'}` : ''}
+            </div>
+          </div>
+        </div>
+        <button class="cm-modal-close" id="cd-close" type="button">✕</button>
+      </div>
+
+      <div class="collector-kpi-grid">
+        <div class="collector-kpi-tile">
+          <span>Collected</span>
+          <strong style="color:var(--primary-text);">${money(col.totalCollected)}</strong>
+        </div>
+        <div class="collector-kpi-tile">
+          <span>Collections Done</span>
+          <strong>${col.receiptCount} <span style="font-size:11.5px; font-weight:600; color:var(--mu);">(${col.uniqueCustomerCount} cust)</span></strong>
+        </div>
+        <div class="collector-kpi-tile">
+          <span>KM Travelled</span>
+          <strong style="color:var(--accent);">${col.travelledKm.toFixed(2)} km</strong>
+        </div>
+        <div class="collector-kpi-tile">
+          <span>Where Now</span>
+          <strong style="font-size:12.5px; line-height:1.3;">${esc(col.currentLocation)}${seenClock ? ` (${seenClock})` : ''}</strong>
+        </div>
+      </div>
+
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; justify-content:space-between; padding:10px 12px; border-radius:var(--radius-sm); background:var(--in); border:1px solid var(--card-border); margin-bottom:14px;">
+        <div style="font-size:12px; color:var(--tx-secondary); display:flex; gap:10px; flex-wrap:wrap;">
+          <span>💵 Cash: <b>${money(col.cashCollected)}</b></span>
+          <span>📱 UPI: <b>${money(col.upiCollected)}</b></span>
+          <span>🏦 Bank: <b>${money(col.bankCollected)}</b></span>
+        </div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          ${col.phone ? `<a class="btn btn-secondary" href="tel:${esc(col.phone)}" style="font-size:12px; padding:6px 10px; min-height:32px; text-decoration:none;">📞 Call</a>` : ''}
+          ${mapHref ? `<a class="btn btn-primary" href="${mapHref}" target="_blank" rel="noopener" style="font-size:12px; padding:6px 10px; min-height:32px; text-decoration:none;">📍 Open Map</a>` : ''}
+        </div>
+      </div>
+
+      <div style="margin-bottom:14px;">
+        <div class="sub-label" style="margin-bottom:6px;">GPS Route & Checkpoints (${col.waypoints.length})</div>
+        ${col.waypoints.length > 0 ? `
+          <div class="collector-timeline">
+            ${col.waypoints.map(wp => `
+              <div class="collector-stop-item">
+                <div>
+                  <div style="font-weight:600; color:var(--tx);">
+                    ${wp.kind === 'start' ? '🟢' : (wp.kind === 'end' ? '🏁' : '📍')} ${esc(wp.label)}
+                  </div>
+                  ${wp.lat != null && wp.lng != null ? `<div style="font-size:11px; color:var(--mu); margin-top:2px;">GPS: ${wp.lat}, ${wp.lng}</div>` : ''}
+                </div>
+                <span style="font-size:11.5px; font-weight:600; color:var(--mu); white-space:nowrap;">${formatClock(wp.at) || '-'}</span>
+              </div>
+            `).join('')}
+          </div>
+        ` : `<div style="font-size:12px; color:var(--mu); padding:8px 0;">No GPS checkpoints logged for this date yet.</div>`}
+      </div>
+
+      <div>
+        <div class="sub-label" style="margin-bottom:6px;">Collections Recorded (${col.receipts.length})</div>
+        ${col.receipts.length > 0 ? `
+          <div class="collector-receipts-list">
+            ${col.receipts.map(r => `
+              <div class="collector-stop-item">
+                <div style="min-width:0;">
+                  <div style="font-weight:700; color:var(--tx);">${esc(r.customerName)}</div>
+                  <div style="font-size:11.5px; color:var(--mu);">
+                    ${esc(r.loanLabel)}${r.area ? ` · ${esc(r.area)}` : ''} · <span style="text-transform:uppercase;">${esc(r.payMode)}</span>${formatClock(r.timeIso) ? ` · ${formatClock(r.timeIso)}` : ''}
+                  </div>
+                </div>
+                <strong style="color:var(--primary-text); font-size:13.5px; white-space:nowrap;">+${money(r.amount)}</strong>
+              </div>
+            `).join('')}
+          </div>
+        ` : `<div style="font-size:12px; color:var(--mu); padding:8px 0;">No payment receipts recorded on ${esc(dateStr)}.</div>`}
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(modal);
+  const close = () => modal.remove();
+  document.getElementById('cd-close')?.addEventListener('click', close);
+  modal.addEventListener('click', e => { if (e.target === modal) close(); });
 }
 
 function openEndShiftModal(shift: FieldShift, onSaved: () => void) {
@@ -425,7 +916,7 @@ function openEndShiftModal(shift: FieldShift, onSaved: () => void) {
     bindPay(render, () => rows, () => on);
     await render();
     window.addEventListener('cm:data-updated', () => {
-      if (!document.getElementById('cm-pay-modal') && !document.getElementById('cm-end-shift-modal')) {
+      if (!document.getElementById('cm-pay-modal') && !document.getElementById('cm-end-shift-modal') && !document.getElementById('cm-collector-detail-modal')) {
         void render();
       }
     });

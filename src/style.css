@@ -2634,3 +2634,287 @@ body.officer-ui .nav-item.active .nav-label {
   color: var(--tx);
   margin-top: 2px;
 }
+
+/* Collectors Collection Cards & Detail Modal (Emerald + Soft Sage Glass) */
+.collectors-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.collectors-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(272px, 1fr));
+  gap: 12px;
+}
+
+.collector-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--card-border);
+  background: var(--card);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  box-shadow: var(--skeuo-shadow), var(--skeuo-bevel);
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  color: var(--tx);
+  font: inherit;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+  animation: cmCardIn 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.collector-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--primary);
+  background: var(--card-hover);
+  box-shadow: var(--shadow-md), var(--skeuo-bevel);
+}
+
+.collector-card:active {
+  transform: scale(0.988);
+}
+
+.collector-card.is-live {
+  border-color: var(--primary-border);
+  background: var(--card-subtle);
+}
+
+.collector-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.collector-ident {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.collector-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 13px;
+  background: var(--primary-light);
+  color: var(--primary-text);
+  border: 1px solid var(--primary-border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  font-size: 14px;
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+  box-shadow: var(--skeuo-bevel);
+}
+
+.collector-card.is-live .collector-avatar {
+  background: var(--primary);
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.35);
+}
+
+.collector-name {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--tx);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.collector-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--mu);
+  margin-top: 2px;
+}
+
+.collector-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--radius-full);
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+  background: var(--in-solid);
+  color: var(--mu);
+  border: 1px solid var(--card-border);
+}
+
+.collector-status-pill.live {
+  background: var(--primary-light);
+  color: var(--primary-text);
+  border-color: var(--primary-border);
+}
+
+.collector-status-pill.done {
+  background: var(--success-light);
+  color: var(--success-text);
+  border-color: var(--success-border);
+}
+
+.collector-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--primary);
+  animation: cmPulseDot 1.6s ease-in-out infinite;
+}
+
+.collector-metrics-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.collector-amount {
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--primary-text);
+  line-height: 1.1;
+}
+
+.collector-count-badge {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--tx-secondary);
+  background: var(--in-solid);
+  border: 1px solid var(--card-border);
+  padding: 4px 10px;
+  border-radius: var(--radius-full);
+}
+
+.collector-telemetry {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px 12px;
+  align-items: center;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--in);
+  border: 1px solid var(--card-border);
+  box-shadow: var(--skeuo-inset);
+}
+
+.collector-loc-line {
+  font-size: 12px;
+  color: var(--tx-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.collector-km-pill {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.collector-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--mu);
+}
+
+.cm-modal-card.cm-modal-wide {
+  max-width: 580px;
+  max-height: 88vh;
+  overflow-y: auto;
+}
+
+.collector-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+@media (min-width: 520px) {
+  .collector-kpi-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.collector-kpi-tile {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--card-subtle);
+  border: 1px solid var(--card-border);
+  box-shadow: var(--skeuo-bevel);
+}
+
+.collector-kpi-tile span {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--mu);
+  margin-bottom: 4px;
+}
+
+.collector-kpi-tile strong {
+  display: block;
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--tx);
+  word-break: break-word;
+}
+
+.collector-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 14px;
+}
+
+.collector-stop-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--in);
+  border: 1px solid var(--card-border);
+  font-size: 12.5px;
+}
+
+.collector-receipts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+@keyframes cmPulseDot {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.35); opacity: 0.55; }
+}
+
+@keyframes cmCardIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
